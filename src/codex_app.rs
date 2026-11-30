@@ -89,7 +89,8 @@ pub fn problem(cfg: &Config) -> Option<String> {
     edit(&raw, Wire::Set(&probe)).err().map(|e| e.to_string())
 }
 
-/// Whether the config selects dense's provider right now.
+/// Whether the config selects dense's provider right now: it is the chosen
+/// provider, its table is there, and no active profile picks another. Reads only.
 pub fn routed(cfg: &Config) -> bool {
     let Ok(raw) = std::fs::read_to_string(config_path(cfg)) else {
         return false;
@@ -102,6 +103,7 @@ pub fn routed(cfg: &Config) -> bool {
             .get("model_providers")
             .and_then(|p| p.get(PROVIDER_ID))
             .is_some()
+        && profile_provider(&doc).is_none()
 }
 
 /// Take dense's provider back out. Whether the file changed.

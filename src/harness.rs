@@ -137,6 +137,9 @@ pub async fn launch<T: Tool>(cfg: &Config, tool: T, args: &[String]) -> Result<(
 
     let repo = cfg!(feature = "session-repo");
     let (kind, pin) = (tool.kind(), Pin::of(args));
+    if kind == "codex" {
+        crate::codex_titles::follow(cfg, session.thread_titles());
+    }
     let span = |child| routed_span(cfg, kind, pin, child);
     spawn_and_wait(&api, &session, repo, &bin, cmd, span).await
 }

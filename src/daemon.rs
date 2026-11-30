@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::error::{Context, Error};
-use crate::{Result, desktop, device, persist, ui};
+use crate::{Result, codex_titles, desktop, device, persist, ui};
 
 const LOCK_ATTEMPTS: u32 = 10;
 const LOCK_RETRY: Duration = Duration::from_millis(20);
@@ -30,6 +30,8 @@ const LOCK_RETRY: Duration = Duration::from_millis(20);
 // ponytail: jobs take turns on one thread, so a slow tick delays the others;
 // give each job its own task if one must run during another's network call.
 enum Job {
+    /// Codex app chat names, for threads no dense process heartbeats.
+    CodexTitles(codex_titles::Watcher),
     DesktopEngines(desktop::Watcher),
     /// Heartbeat, the org's on/off switch, and offline usage upload.
     Device(managed::Device),
@@ -80,6 +82,7 @@ impl Job {
             Ok(job) => jobs.push(Self::Device(job)),
             Err(e) => tracing::warn!("device management off: no device id ({e})"),
         }
+        jobs.push(Self::CodexTitles(codex_titles::Watcher::default()));
         jobs.push(Self::DesktopEngines(desktop::Watcher::default()));
         jobs.push(Self::EditorWrappers(Vec::new()));
         jobs
@@ -87,6 +90,7 @@ impl Job {
 
     async fn tick(&mut self, cfg: &Config, state: &mut State) -> Duration {
         match self {
+            Self::CodexTitles(watcher) => codex_titles::watch(cfg, watcher).await,
             Self::DesktopEngines(watcher) => desktop::watch(cfg, watcher, &mut state.rewraps).await,
             Self::Device(job) => job.tick(cfg, state).await,
             Self::EditorWrappers(warned) => persist::watch(cfg, warned),

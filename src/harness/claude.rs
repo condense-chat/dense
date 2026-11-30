@@ -14,6 +14,9 @@ use crate::config::Config;
 use crate::harness::commands;
 use crate::harness::{self, Target, Tool};
 
+pub const KIND: &str = "claude_code";
+pub const LABEL: &str = "Claude Code";
+
 pub struct Claude {
     /// Plugin dir carrying `/dense`; `None` when staging failed and the
     /// launch should proceed without the command.
@@ -91,11 +94,11 @@ impl Tool for Claude {
     }
 
     fn kind(&self) -> &'static str {
-        "claude_code"
+        KIND
     }
 
     fn label(&self) -> &str {
-        "Claude Code"
+        LABEL
     }
 }
 

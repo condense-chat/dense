@@ -12,6 +12,7 @@ mod harness;
 mod hosts;
 mod info;
 mod migrate;
+mod notify;
 mod persist;
 mod profile;
 mod selfupdate;
@@ -107,6 +108,7 @@ async fn run() -> Result<()> {
         Command::Logout => auth::logout(&cfg).inspect(|()| daemon::managed::forget_switch(&cfg)),
         Command::Claude { args } => harness::claude::run(&cfg, &args).await,
         Command::Opencode { args } => harness::opencode::run(&cfg, &args).await,
+        Command::Notifications { action } => notify::run(&cfg, &action).await,
         Command::Persist {
             targets,
             no_modify_path,

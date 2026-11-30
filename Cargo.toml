@@ -68,6 +68,10 @@ tempfile = "3"
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["process"] }
 
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+notify-rust = { version = "4", default-features = false }
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

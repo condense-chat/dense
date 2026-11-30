@@ -185,6 +185,10 @@ async fn route(cfg: &Config, real: &Path, args: &[OsString]) -> Result<()> {
     if let Some(token) = creds.token.as_deref() {
         probe(cfg, token).await?;
     }
+    let (notice_cfg, notice_creds) = (cfg.clone(), creds.clone());
+    tokio::spawn(async move {
+        crate::notify::app_launched(&notice_cfg, &notice_creds, claude::KIND, claude::LABEL).await;
+    });
     claude::run_engine(cfg, &creds, real, args).await
 }
 

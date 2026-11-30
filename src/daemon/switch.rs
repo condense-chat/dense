@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::config::Config;
-use crate::{env_file, persist, tool};
+use crate::{codex_app, env_file, persist, tool};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,11 +66,14 @@ pub fn apply(
 
 /// The shimmable tools that are installed (found on PATH outside the shim dir).
 /// An editor counts as claude: its extension needs no CLI, and the claude
-/// entry is what keeps the daemon wiring it.
+/// entry is what keeps the daemon wiring it. The Codex app counts as codex
+/// the same way.
 pub fn installed(cfg: &Config) -> Vec<String> {
     persist::names()
         .filter(|n| {
-            tool::resolve_real(cfg, n).is_ok() || (*n == "claude" && persist::has_editors(cfg))
+            tool::resolve_real(cfg, n).is_ok()
+                || (*n == "claude" && persist::has_editors(cfg))
+                || (*n == "codex" && codex_app::detected(cfg))
         })
         .map(str::to_string)
         .collect()
@@ -185,6 +188,26 @@ mod tests {
         let on = apply(&cfg, true, &names(&["claude"]), false).unwrap();
         assert!(on.changed);
         assert!(persist::shim_path(&cfg, "claude").exists());
+    }
+
+    #[test]
+    fn the_switch_routes_and_restores_the_codex_app_without_a_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = cfg(root.path());
+        std::fs::create_dir_all(cfg.token_file().parent().unwrap()).unwrap();
+        std::fs::write(cfg.token_file(), "tok\n").unwrap();
+        let config = codex_app::config_path(&cfg);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let original = "model = \"gpt-5\"\n";
+        std::fs::write(&config, original).unwrap();
+        assert!(installed(&cfg).contains(&"codex".to_string()));
+
+        assert!(apply(&cfg, true, &installed(&cfg), false).unwrap().changed);
+        let routed = std::fs::read_to_string(&config).unwrap();
+        assert!(routed.contains("model_provider = \"condense_app\""));
+
+        assert!(apply(&cfg, false, &[], false).unwrap().changed);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     }
 
     #[test]

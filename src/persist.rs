@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::Result;
 use crate::config::Config;
 use crate::error::{Context, Error};
-use crate::{atomic, daemon, env_file, tool, ui};
+use crate::{atomic, codex_app, daemon, env_file, tool, ui};
 
 /// VS Code-family editors, by their dir under the OS config dir.
 const EDITORS: &[&str] = &["Code", "Code - Insiders", "Cursor", "VSCodium", "Windsurf"];
@@ -52,6 +52,8 @@ pub struct Record {
 /// running (cliclack frame in setup, plain lines for `dense persist`).
 #[derive(Default)]
 pub struct ShimReport {
+    /// The Codex config file now routing the Codex app via dense.
+    pub codex_app: Option<PathBuf>,
     /// The daemon autostart entry that keeps the editors wired.
     pub daemon: Option<PathBuf>,
     /// Editor settings files whose Claude Code extension now routes via dense.
@@ -118,6 +120,9 @@ pub fn install_shims(cfg: &Config, targets: &[String]) -> Result<ShimReport> {
             .push((spec.name.to_string(), shim_path(cfg, spec.name)));
     }
     save_record(cfg, &rec)?;
+    if report.persisted.iter().any(|(name, _)| name == "codex") {
+        wire_codex_app(cfg, &mut report);
+    }
     Ok(report)
 }
 
@@ -155,6 +160,10 @@ pub fn persist(cfg: &Config, targets: &[String], modify_path: bool) -> Result<()
     for (name, shim) in &report.persisted {
         ui::success(format!("`{name}` is set up to use Condense"));
         ui::detail(format!("Launcher: {}", shim.display()));
+    }
+    if let Some(config) = &report.codex_app {
+        ui::success("The Codex app is set up to use Condense");
+        ui::detail(format!("Settings: {}", config.display()));
     }
     for settings in &report.editors {
         ui::success("Claude Code in your editor is set up to use Condense");
@@ -213,6 +222,9 @@ pub fn remove_shims(cfg: &Config, targets: &[String]) -> Result<Vec<(String, boo
     if out.iter().any(|(name, _)| name == "claude") {
         unwire_editors(cfg);
     }
+    if out.iter().any(|(name, _)| name == "codex") {
+        unwire_codex_app(cfg);
+    }
     Ok(out)
 }
 
@@ -238,6 +250,19 @@ pub fn report_wiring(cfg: &Config, wiring: &env_file::PathWiring) {
                 env_file::reload_hint(cfg)
             ));
         }
+    }
+}
+
+/// Re-point the Codex app after a login changed the token, if `codex` is
+/// persisted.
+pub fn rewire_codex_app(cfg: &Config) {
+    if !load_record(cfg).tools.contains_key("codex") {
+        return;
+    }
+    let mut report = ShimReport::default();
+    wire_codex_app(cfg, &mut report);
+    for warning in &report.warnings {
+        ui::warning(warning);
     }
 }
 
@@ -270,6 +295,16 @@ pub fn unpersist(cfg: &Config, targets: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Take dense's provider out of the Codex app's config, warning on failure.
+pub fn unwire_codex_app(cfg: &Config) {
+    if let Err(e) = codex_app::unwire(cfg) {
+        ui::warning(format!(
+            "Could not update Codex settings in {}: {e}",
+            codex_app::config_path(cfg).display()
+        ));
+    }
+}
+
 /// Drop dense's wrapper from every editor, warning about files it can't edit.
 pub fn unwire_editors(cfg: &Config) {
     for (path, outcome) in wire_editors(cfg, Wire::Clear) {
@@ -286,6 +321,7 @@ pub fn unwire_editors(cfg: &Config) {
 /// editor installed since, settings sync, a hand edit, or dense moved. The
 /// extension itself needs nothing: each version passes its own engine path.
 pub fn watch(cfg: &Config, warned: &mut Vec<String>) -> Duration {
+    repair_codex_app(cfg);
     if !watching(cfg) {
         return EDITOR_POLL;
     }
@@ -377,6 +413,23 @@ fn editor_settings(cfg: &Config) -> Vec<PathBuf> {
     files
 }
 
+/// The daemon's Codex job: a regenerated device id or a hand edit puts the
+/// provider back, never over one the user picked.
+fn repair_codex_app(cfg: &Config) {
+    if !load_record(cfg).tools.contains_key("codex") {
+        return;
+    }
+    let path = codex_app::config_path(cfg);
+    let before = std::fs::read_to_string(&path).ok();
+    match codex_app::wire(cfg) {
+        Ok(Some(_)) if std::fs::read_to_string(&path).ok() != before => {
+            tracing::info!("pointed the Codex app at dense in {}", path.display());
+        }
+        Ok(_) => {}
+        Err(e) => tracing::debug!("Codex app left unrouted: {e}"),
+    }
+}
+
 fn save_record(cfg: &Config, rec: &Record) -> Result<()> {
     std::fs::create_dir_all(cfg.data_dir()).ctx("creating dense data dir")?;
     let body = toml::to_string_pretty(rec).ctx("serializing persist record")?;
@@ -440,6 +493,20 @@ fn update_settings(path: &Path, wire: Wire) -> Result<bool> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     atomic::replace(&target, &body).ctx(format!("writing {}", path.display()))?;
     Ok(true)
+}
+
+/// Point the Codex app at dense, reporting the outcome.
+fn wire_codex_app(cfg: &Config, report: &mut ShimReport) {
+    match codex_app::wire(cfg) {
+        Ok(Some(path)) => report.codex_app = Some(path),
+        Ok(None) => report
+            .warnings
+            .push("the Codex app is not routed until you log in: run `dense login`".to_string()),
+        Err(e) => report.warnings.push(format!(
+            "the Codex app is not routed: {}: {e}",
+            codex_app::config_path(cfg).display()
+        )),
+    }
 }
 
 /// Apply `wire` to each editor's Claude Code extension, reporting per

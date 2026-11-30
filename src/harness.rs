@@ -4,6 +4,7 @@
 //! tool declares — one for Claude/Codex, several for OpenCode. The
 //! `x-condense-*` headers ride here too; they're the same for every tool.
 
+pub mod chat_name;
 pub mod claude;
 pub mod codex;
 pub mod commands;
@@ -13,6 +14,7 @@ pub mod opencode;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -29,6 +31,12 @@ use crate::{Result, hosts, info, selfupdate, tool, ui};
 pub const SESSION_ENV: &str = "CONDENSE_SESSION_ID";
 const BANNER_TIMEOUT: Duration = Duration::from_millis(1500);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often the chat name is re-read; well under the heartbeat interval,
+/// so every beat carries the name as it is now.
+const TITLE_REFRESH: Duration = Duration::from_secs(10);
+
+/// Reads a chat name; called again on every refresh, None while unnamed.
+pub type TitleReader = Box<dyn FnMut() -> Option<String> + Send>;
 
 /// An agent CLI routed through condense. A tool declares which dialects it
 /// wires — one (Claude/Codex) or several (OpenCode) — and configures the child
@@ -39,6 +47,12 @@ pub trait Tool {
     fn apply(&self, cmd: &mut tokio::process::Command, targets: &[Target]);
 
     fn binary(&self) -> &str;
+
+    /// Reads the tool's current name for the chat its child `pid` runs, for
+    /// the session heartbeat's title. None: the tool has no chat names.
+    fn chat_name(&self, _cfg: &Config, _pid: u32) -> Option<TitleReader> {
+        None
+    }
 
     /// The dialects this tool speaks; `apply` gets one [`Target`] per entry.
     fn dialects(&self) -> &'static [Dialect];
@@ -127,7 +141,7 @@ pub async fn launch<T: Tool>(cfg: &Config, tool: T, args: &[String]) -> Result<(
     let creds = auth::ensure_auth(cfg).await?;
     crate::daemon::managed::enroll_once(cfg).await;
     let api = Api::authed(cfg, &creds)?;
-    let session = Session::new();
+    let session = Arc::new(Session::new());
 
     let mut cmd = routed_command(cfg, &tool, &creds, &session, &bin);
     if args.is_empty() {
@@ -141,7 +155,12 @@ pub async fn launch<T: Tool>(cfg: &Config, tool: T, args: &[String]) -> Result<(
         crate::codex_titles::follow(cfg, session.thread_titles());
     }
     let span = |child| routed_span(cfg, kind, pin, child);
-    spawn_and_wait(&api, &session, repo, &bin, cmd, span).await
+    let title = |child: Option<u32>| {
+        child
+            .and_then(|pid| tool.chat_name(cfg, pid))
+            .map(|reader| follow_title(Arc::clone(&session), reader))
+    };
+    spawn_and_wait(&api, &session, repo, &bin, cmd, span, title).await
 }
 
 /// Replace this process with `real` (Unix) or run it and exit with its status.
@@ -169,7 +188,7 @@ pub async fn launch_engine<T: Tool>(
     args: &[OsString],
 ) -> Result<()> {
     let api = Api::authed(cfg, creds)?;
-    let session = Session::new();
+    let session = Arc::new(Session::new());
     let mut cmd = routed_command(cfg, &tool, creds, &session, bin);
     cmd.args(args)
         .stdin(Stdio::inherit())
@@ -191,15 +210,47 @@ pub async fn launch_engine<T: Tool>(
     );
     let repo = cfg!(feature = "session-repo");
     let heartbeat = session.start_heartbeat(&api, repo);
+    let title = child
+        .id()
+        .and_then(|pid| tool.chat_name(cfg, pid))
+        .map(|reader| follow_title(Arc::clone(&session), reader));
     let signals = forward_signals(stops, child.id());
     let status = child.wait().await;
     signals.abort();
     heartbeat.abort();
+    if let Some(t) = title {
+        t.abort();
+    }
     if let Some(g) = routed {
         g.close().await;
     }
     let _ = tokio::time::timeout(SESSION_END_TIMEOUT, session.end(&api)).await;
     std::process::exit(status.map(|s| exit_code(&s)).unwrap_or(1))
+}
+
+/// Keep `session`'s title on what `read` says, re-reading every
+/// [`TITLE_REFRESH`] until aborted. Reads run off the runtime thread: the
+/// first one may scan a long transcript.
+fn follow_title(session: Arc<Session>, mut read: TitleReader) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last = None;
+        loop {
+            let Ok((back, title)) = tokio::task::spawn_blocking(move || {
+                let title = read();
+                (read, title)
+            })
+            .await
+            else {
+                return;
+            };
+            read = back;
+            if title != last {
+                session.set_title(title.as_deref());
+                last = title;
+            }
+            tokio::time::sleep(TITLE_REFRESH).await;
+        }
+    })
 }
 
 fn routed_command<T: Tool>(
@@ -260,6 +311,7 @@ async fn spawn_and_wait(
     bin: &Path,
     mut cmd: tokio::process::Command,
     span: impl FnOnce(Option<u32>) -> Option<Guard>,
+    title: impl FnOnce(Option<u32>) -> Option<tokio::task::JoinHandle<()>>,
 ) -> Result<()> {
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -267,15 +319,19 @@ async fn spawn_and_wait(
 
     let heartbeat = session.start_heartbeat(api, repo);
     let interrupts = swallow_interrupts();
-    let (status, routed) = match cmd.spawn() {
+    let (status, routed, title) = match cmd.spawn() {
         Ok(mut child) => {
             let routed = span(child.id());
-            (child.wait().await, routed)
+            let title = title(child.id());
+            (child.wait().await, routed, title)
         }
-        Err(e) => (Err(e), None),
+        Err(e) => (Err(e), None, None),
     };
     interrupts.abort();
     heartbeat.abort();
+    if let Some(t) = title {
+        t.abort();
+    }
     if let Some(g) = routed {
         g.close().await;
     }

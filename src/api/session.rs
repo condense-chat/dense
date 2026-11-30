@@ -52,10 +52,6 @@ impl Session {
 
     /// The tool's name for this chat, sent on every heartbeat from now on.
     /// Blank clears it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the per-tool title readers call it")
-    )]
     pub fn set_title(&self, title: Option<&str>) {
         if let Ok(mut slot) = self.title.lock() {
             *slot = title.and_then(clean_title);

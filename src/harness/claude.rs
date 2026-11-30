@@ -11,6 +11,7 @@ use crate::Result;
 use crate::api::auth::Creds;
 use crate::api::dialect::Dialect;
 use crate::config::Config;
+use crate::harness::chat_name::ChatName;
 use crate::harness::commands;
 use crate::harness::{self, Target, Tool};
 
@@ -36,6 +37,16 @@ struct Stored {
 }
 
 impl Tool for Claude {
+    /// Claude Code's own name for the chat, from its files under the Claude
+    /// home the child uses (it inherits `CLAUDE_CONFIG_DIR` from us).
+    fn chat_name(&self, cfg: &Config, pid: u32) -> Option<harness::TitleReader> {
+        let home = commands::claude_home(cfg.home(), |k| {
+            std::env::var(k).ok().filter(|v| !v.trim().is_empty())
+        });
+        let mut name = ChatName::new(home, pid);
+        Some(Box::new(move || name.read()))
+    }
+
     fn dialects(&self) -> &'static [Dialect] {
         &[Dialect::Anthropic]
     }

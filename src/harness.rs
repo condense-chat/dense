@@ -191,6 +191,7 @@ pub async fn launch_engine<T: Tool>(
 
     let stops = stop_signals();
     let mut child = cmd.spawn().ctx(format!("launching {}", bin.display()))?;
+    let notice = crate::notify::Notice::start(cfg, creds, tool.kind(), tool.label());
     let routed = routed_span(cfg, tool.kind(), pin, child.id());
     crate::desktop::engine::log(
         cfg,
@@ -206,6 +207,7 @@ pub async fn launch_engine<T: Tool>(
         g.close().await;
     }
     let _ = tokio::time::timeout(SESSION_END_TIMEOUT, session.end(&api)).await;
+    notice.finish().await;
     std::process::exit(status.map(|s| exit_code(&s)).unwrap_or(1))
 }
 

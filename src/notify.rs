@@ -2,6 +2,7 @@
 //! `dense claude` prints, as a native notification, once per app launch.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -23,7 +24,15 @@ const LAUNCHERS: &[&str] = &[
 const MARKER_DIR: &str = "launch-notices";
 const MARKER_TTL: Duration = Duration::from_secs(7 * 86_400);
 const MAX_DEPTH: usize = 16;
+/// How long an exiting engine waits to finish the notice it claimed.
+const NOTICE_GRACE: Duration = Duration::from_secs(5);
 const OFF_FILE: &str = "notifications-off";
+/// The notifier app macOS notifications are posted as.
+const SENDER_BUNDLE: &str = "Condense.app";
+const SENDER_EXE: &str = "condense-notifier";
+const SENDER_ID: &str = "chat.condense.notifier";
+#[cfg(target_os = "macos")]
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 /// One launch of the desktop app an engine runs under.
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +40,12 @@ pub struct App {
     pub exe: Option<PathBuf>,
     pub pid: u32,
     pub started: u64,
+}
+
+/// A launch notice running beside an engine; see [`Notice::start`].
+pub struct Notice {
+    claimed: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 /// A process as the ancestor walk sees it.
@@ -49,19 +64,37 @@ impl App {
     }
 }
 
+impl Notice {
+    /// Starts the launch notice for `kind` in the background.
+    pub fn start(cfg: &Config, creds: &Creds, kind: &'static str, label: &str) -> Self {
+        let claimed = Arc::new(AtomicBool::new(false));
+        let (cfg, creds, label) = (cfg.clone(), creds.clone(), label.to_string());
+        let flag = Arc::clone(&claimed);
+        let task = tokio::spawn(async move {
+            app_launched(&cfg, &creds, kind, &label, &flag).await;
+        });
+        Self { claimed, task }
+    }
+
+    /// Call before the engine exits. The desktop app also starts short-lived
+    /// engines; one that claimed this launch's notice must show it first, or
+    /// no engine will.
+    pub async fn finish(self) {
+        if self.claimed.load(Ordering::SeqCst) {
+            let _ = tokio::time::timeout(NOTICE_GRACE, self.task).await;
+        } else {
+            self.task.abort();
+        }
+    }
+}
+
 /// Shows `label`'s savings line, at most once per launch of the desktop app
 /// this process runs under. Silent on any failure: it must never get in the
 /// way of a session.
 ///
 /// `claimed` is raised once this launch's notice is ours to show, so the
 /// caller can wait for it before the process exits.
-pub async fn app_launched(
-    cfg: &Config,
-    creds: &Creds,
-    kind: &str,
-    label: &str,
-    claimed: &AtomicBool,
-) {
+async fn app_launched(cfg: &Config, creds: &Creds, kind: &str, label: &str, claimed: &AtomicBool) {
     if !enabled(cfg) {
         return;
     }
@@ -90,8 +123,8 @@ pub async fn app_launched(
     }
     claimed.store(true, Ordering::SeqCst);
     let title = title(label);
-    let bundle = app.exe.as_deref().and_then(bundle_of);
-    let shown = tokio::task::spawn_blocking(move || show(bundle.as_deref(), &title, &line)).await;
+    let data_dir = cfg.data_dir();
+    let shown = tokio::task::spawn_blocking(move || show(&data_dir, &title, &line)).await;
     let outcome = match shown {
         Ok(Ok(())) => "shown".to_string(),
         Ok(Err(e)) => format!("failed: {e}"),
@@ -182,11 +215,45 @@ fn app_root(pid: u32, mut lookup: impl FnMut(u32) -> Option<Proc>) -> Option<App
     None
 }
 
-/// The enclosing `.app` bundle of a macOS executable.
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors()
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .map(Path::to_path_buf)
+/// Writes the notifier app around a copy of `exe` unless it is already
+/// current, then signs it ad hoc so Launch Services accepts it.
+fn write_sender(bundle: &Path, exe: &Path) -> Result<()> {
+    let plist = bundle.join("Contents/Info.plist");
+    let plist_body = sender_plist();
+    let copy = bundle.join("Contents/MacOS").join(SENDER_EXE);
+    let binary = std::fs::read(exe).ctx(format!("reading {}", exe.display()))?;
+    let current = std::fs::read_to_string(&plist).is_ok_and(|s| s == plist_body)
+        && std::fs::read(&copy).is_ok_and(|b| b == binary);
+    if current {
+        return Ok(());
+    }
+    let macos = bundle.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos).ctx(format!("creating {}", macos.display()))?;
+    // Replaced, not rewritten in place, so a running copy keeps its file.
+    let tmp = macos.join(format!("{SENDER_EXE}.tmp"));
+    std::fs::write(&tmp, &binary).ctx(format!("writing {}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .ctx(format!("making {} executable", tmp.display()))?;
+    }
+    std::fs::rename(&tmp, &copy).ctx(format!("writing {}", copy.display()))?;
+    std::fs::write(&plist, plist_body).ctx(format!("writing {}", plist.display()))?;
+    #[cfg(target_os = "macos")]
+    {
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(bundle)
+            .output()
+            .ctx("running codesign")?
+            .status
+            .success();
+        if !signed {
+            return Err(Error::msg("codesign failed on the notifier app"));
+        }
+    }
+    Ok(())
 }
 
 /// Atomic, so engines that start together show one notice.
@@ -235,13 +302,34 @@ fn report(cfg: &Config) {
     }
 }
 
-/// Posts as the app that launched (its icon, its notification settings) when
-/// its bundle id is known.
+/// Hands the notice to Condense's notifier app (a copy of this binary in its
+/// own bundle). macOS refuses notifications a process posts under another
+/// app's identity, so the poster has to be that app.
 #[cfg(target_os = "macos")]
-fn show(bundle: Option<&Path>, title: &str, body: &str) -> Result<()> {
-    if let Some(id) = bundle.and_then(bundle_id) {
-        let _ = notify_rust::set_application(&id);
+fn show(data_dir: &Path, title: &str, body: &str) -> Result<()> {
+    let bundle = data_dir.join(SENDER_BUNDLE);
+    let exe = std::env::current_exe().ctx("locating dense")?;
+    write_sender(&bundle, &exe)?;
+    register_sender(&bundle)?;
+    let posted = std::process::Command::new(bundle.join("Contents/MacOS").join(SENDER_EXE))
+        .args(["notify-post", title, body])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .ctx("running the notifier")?
+        .success();
+    if posted {
+        Ok(())
+    } else {
+        Err(Error::msg("the notifier failed"))
     }
+}
+
+/// `dense notify-post`: post as the app this binary runs in.
+#[cfg(target_os = "macos")]
+pub fn post(title: &str, body: &str) -> Result<()> {
+    // Set before the first show so notify-rust never falls back to its
+    // AppleScript lookup, which can block on a prompt.
+    notify_rust::set_application(SENDER_ID).map_err(|e| Error::msg(e.to_string()))?;
     notify_rust::Notification::new()
         .summary(title)
         .body(body)
@@ -250,8 +338,13 @@ fn show(bundle: Option<&Path>, title: &str, body: &str) -> Result<()> {
         .map_err(|e| Error::msg(e.to_string()))
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn post(title: &str, body: &str) -> Result<()> {
+    show(Path::new(""), title, body)
+}
+
 #[cfg(windows)]
-fn show(_bundle: Option<&Path>, title: &str, body: &str) -> Result<()> {
+fn show(_data_dir: &Path, title: &str, body: &str) -> Result<()> {
     notify_rust::Notification::new()
         .summary(title)
         .body(body)
@@ -261,22 +354,27 @@ fn show(_bundle: Option<&Path>, title: &str, body: &str) -> Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn show(_bundle: Option<&Path>, _title: &str, _body: &str) -> Result<()> {
+fn show(_data_dir: &Path, _title: &str, _body: &str) -> Result<()> {
     Err(Error::msg(
         "notifications are only shown on macOS and Windows",
     ))
 }
 
+/// Registered with Launch Services so macOS knows the id to post as. No
+/// sudo: this is the per-user database.
 #[cfg(target_os = "macos")]
-fn bundle_id(bundle: &Path) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/defaults")
-        .arg("read")
-        .arg(bundle.join("Contents/Info"))
-        .arg("CFBundleIdentifier")
-        .output()
-        .ok()?;
-    let id = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (out.status.success() && !id.is_empty()).then_some(id)
+fn register_sender(bundle: &Path) -> Result<()> {
+    let ok = std::process::Command::new(LSREGISTER)
+        .arg("-f")
+        .arg(bundle)
+        .status()
+        .ctx("running lsregister")?
+        .success();
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::msg("lsregister failed"))
+    }
 }
 
 async fn test(cfg: &Config) -> Result<()> {
@@ -286,14 +384,37 @@ async fn test(cfg: &Config) -> Result<()> {
         Err(_) => None,
     };
     let body = line.unwrap_or_else(|| "No savings this week yet".to_string());
-    let bundle = Path::new("/Applications/Claude.app");
-    let bundle = bundle.exists().then_some(bundle);
-    show(bundle, &title("Claude Code"), &body)?;
+    // The same off-runtime-thread path an engine takes.
+    let (title, shown, data_dir) = (title("Claude Code"), body.clone(), cfg.data_dir());
+    tokio::task::spawn_blocking(move || show(&data_dir, &title, &shown))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
     ui::success(format!("Sent: {body}"));
+    if cfg!(target_os = "macos") {
+        ui::note("The first one asks to allow notifications from Condense; allow it to see them");
+    }
     if !enabled(cfg) {
         ui::note("Launch notifications are off; turn them on with `dense notifications on`");
     }
     Ok(())
+}
+
+fn sender_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>Condense</string>
+  <key>CFBundleExecutable</key><string>{SENDER_EXE}</string>
+  <key>CFBundleIdentifier</key><string>{SENDER_ID}</string>
+  <key>CFBundleName</key><string>Condense</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+"#
+    )
 }
 
 fn title(label: &str) -> String {
@@ -364,12 +485,25 @@ mod tests {
     }
 
     #[test]
-    fn bundle_is_the_enclosing_app() {
+    fn the_notifier_app_wraps_a_copy_of_dense_and_is_rewritten_on_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("dense");
+        std::fs::write(&src, "#!/bin/sh\nexit 0\n").unwrap();
+        let bundle = tmp.path().join(SENDER_BUNDLE);
+        write_sender(&bundle, &src).unwrap();
+        let plist = std::fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("<string>chat.condense.notifier</string>"));
+        let copy = bundle.join("Contents/MacOS").join(SENDER_EXE);
+        assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&src).unwrap());
+        let before = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        write_sender(&bundle, &src).unwrap();
         assert_eq!(
-            bundle_of(Path::new("/Applications/Claude.app/Contents/MacOS/Claude")),
-            Some(PathBuf::from("/Applications/Claude.app"))
+            std::fs::metadata(&copy).unwrap().modified().unwrap(),
+            before
         );
-        assert_eq!(bundle_of(Path::new("C:/Claude/Claude.exe")), None);
+        std::fs::write(&src, "#!/bin/sh\nexit 1\n").unwrap();
+        write_sender(&bundle, &src).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&src).unwrap());
     }
 
     #[test]

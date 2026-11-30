@@ -90,6 +90,10 @@ pub enum Command {
         action: String,
     },
 
+    /// Post one notification; run inside Condense's notifier app.
+    #[command(hide = true)]
+    NotifyPost { title: String, body: String },
+
     /// Run OpenCode through Condense. All arguments pass through.
     #[command(disable_help_flag = true)]
     Opencode {

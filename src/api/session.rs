@@ -21,6 +21,10 @@ const MAX_TITLE_CHARS: usize = 200;
 /// A repo whose remote lookup found nothing (or timed out) is asked again after this.
 const REMOTE_RETRY: Duration = Duration::from_secs(300);
 
+/// Reads the tool's current chat name; called right before each heartbeat,
+/// None while the chat is unnamed.
+pub type TitleReader = Box<dyn FnMut() -> Option<String> + Send>;
+
 /// The remote for the last (cwd, branch) seen; looked up again when either
 /// changes, or after [`REMOTE_RETRY`] while it is still missing.
 #[derive(Default)]
@@ -34,6 +38,7 @@ pub struct Session {
     pub id: String,
     thread_titles: crate::codex_titles::Titles,
     title: Arc<Mutex<Option<String>>>,
+    title_reader: Arc<Mutex<Option<TitleReader>>>,
 }
 
 impl Session {
@@ -47,14 +52,15 @@ impl Session {
             id: uuid::Uuid::new_v4().to_string(),
             thread_titles: Arc::default(),
             title: Arc::default(),
+            title_reader: Arc::default(),
         }
     }
 
-    /// The tool's name for this chat, sent on every heartbeat from now on.
-    /// Blank clears it.
-    pub fn set_title(&self, title: Option<&str>) {
-        if let Ok(mut slot) = self.title.lock() {
-            *slot = title.and_then(clean_title);
+    /// Re-read the chat name with `reader` right before every heartbeat from
+    /// now on, so a rename goes out on the next beat.
+    pub fn read_title_with(&self, reader: TitleReader) {
+        if let Ok(mut slot) = self.title_reader.lock() {
+            *slot = Some(reader);
         }
     }
 
@@ -71,12 +77,14 @@ impl Session {
         let api = api.clone();
         let id = self.id.clone();
         let title = Arc::clone(&self.title);
+        let reader = Arc::clone(&self.title_reader);
         let thread_titles = Arc::clone(&self.thread_titles);
         tokio::spawn(async move {
             let mut remotes = RemoteCache::default();
             loop {
                 let cwd = std::env::current_dir().unwrap_or_default();
                 let mut body = body_in(&cwd, &id, &mut remotes, repo).await;
+                refresh_title(&reader, &title).await;
                 if let Some(t) = title.lock().ok().and_then(|t| t.clone()) {
                     body["title"] = t.into();
                 }
@@ -93,6 +101,31 @@ impl Session {
 impl Default for Session {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Run the title reader, if any, off the runtime thread (its first read may
+/// scan a long transcript) and store what it says.
+async fn refresh_title(
+    reader: &Arc<Mutex<Option<TitleReader>>>,
+    title: &Arc<Mutex<Option<String>>>,
+) {
+    let Some(mut read) = reader.lock().ok().and_then(|mut r| r.take()) else {
+        return;
+    };
+    let Ok((read, name)) = tokio::task::spawn_blocking(move || {
+        let name = read();
+        (read, name)
+    })
+    .await
+    else {
+        return;
+    };
+    if let Ok(mut slot) = reader.lock() {
+        slot.get_or_insert(read);
+    }
+    if let Ok(mut slot) = title.lock() {
+        *slot = name.as_deref().and_then(clean_title);
     }
 }
 
@@ -325,16 +358,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn set_title_replaces_and_clears() {
+    #[tokio::test]
+    async fn the_title_is_read_once_per_beat_and_follows_renames() {
         let s = Session::new();
-        s.set_title(Some(" Rename the sidebar "));
-        assert_eq!(
-            s.title.lock().ok().and_then(|t| t.clone()).as_deref(),
-            Some("Rename the sidebar")
-        );
-        s.set_title(Some("  "));
-        assert!(s.title.lock().ok().and_then(|t| t.clone()).is_none());
+        let names = Arc::new(Mutex::new(vec!["  ", " Second name ", "First name"]));
+        let (reads, left) = (Arc::new(Mutex::new(0)), Arc::clone(&names));
+        let counted = Arc::clone(&reads);
+        s.read_title_with(Box::new(move || {
+            *counted.lock().ok()? += 1;
+            left.lock().ok()?.pop().map(str::to_string)
+        }));
+        let now = |s: &Session| s.title.lock().ok().and_then(|t| t.clone());
+        refresh_title(&s.title_reader, &s.title).await;
+        assert_eq!(now(&s).as_deref(), Some("First name"));
+        refresh_title(&s.title_reader, &s.title).await;
+        assert_eq!(now(&s).as_deref(), Some("Second name"));
+        refresh_title(&s.title_reader, &s.title).await;
+        assert!(now(&s).is_none(), "an unnamed chat clears the title");
+        assert_eq!(reads.lock().map(|r| *r).ok(), Some(3));
     }
 
     #[tokio::test]

@@ -26,6 +26,8 @@ module-item-order-groupings = [
     ["data", ["enum", "struct", "union"]],
     ["impls", ["impl"]],
     ["functions", ["fn"]],
+    # Added in clippy 0.1.100 (Rust 1.100); every kind must be listed exactly once.
+    ["test_binder_constraints", ["test_binder_constraints"]],
 ]
 module-items-ordered-within-groupings = "none"
 # Order the inner items of these categories alphabetically (struct fields, enum

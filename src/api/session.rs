@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -13,6 +14,9 @@ use crate::api::Api;
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HEARTBEAT_SECS: u64 = 30;
+
+/// Longest chat title sent, in characters.
+const MAX_TITLE_CHARS: usize = 200;
 
 /// A repo whose remote lookup found nothing (or timed out) is asked again after this.
 const REMOTE_RETRY: Duration = Duration::from_secs(300);
@@ -28,6 +32,7 @@ struct RemoteCache {
 
 pub struct Session {
     pub id: String,
+    title: Arc<Mutex<Option<String>>>,
 }
 
 impl Session {
@@ -39,6 +44,19 @@ impl Session {
     pub fn new() -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
+            title: Arc::default(),
+        }
+    }
+
+    /// The tool's name for this chat, sent on every heartbeat from now on.
+    /// Blank clears it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the per-tool title readers call it")
+    )]
+    pub fn set_title(&self, title: Option<&str>) {
+        if let Ok(mut slot) = self.title.lock() {
+            *slot = title.and_then(clean_title);
         }
     }
 
@@ -48,11 +66,15 @@ impl Session {
     pub fn start_heartbeat(&self, api: &Api, repo: bool) -> tokio::task::JoinHandle<()> {
         let api = api.clone();
         let id = self.id.clone();
+        let title = Arc::clone(&self.title);
         tokio::spawn(async move {
             let mut remotes = RemoteCache::default();
             loop {
                 let cwd = std::env::current_dir().unwrap_or_default();
-                let body = body_in(&cwd, &id, &mut remotes, repo).await;
+                let mut body = body_in(&cwd, &id, &mut remotes, repo).await;
+                if let Some(t) = title.lock().ok().and_then(|t| t.clone()) {
+                    body["title"] = t.into();
+                }
                 api.post_forget("/v1/sessions/heartbeat", &body).await;
                 tokio::time::sleep(Duration::from_secs(HEARTBEAT_SECS)).await;
             }
@@ -108,6 +130,16 @@ async fn body_in(
         body["head_sha"] = sha.into();
     }
     body
+}
+
+/// One line, no control characters, at most [`MAX_TITLE_CHARS`]; `None` when blank.
+fn clean_title(raw: &str) -> Option<String> {
+    let line = raw
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then(|| line.chars().take(MAX_TITLE_CHARS).collect())
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Option<String> {
@@ -270,6 +302,31 @@ mod tests {
         assert_eq!(p("file:///home/u/repo.git"), None);
         assert_eq!(p("C:\\src\\repo"), None);
         assert_eq!(p("./a:b"), None);
+    }
+
+    #[test]
+    fn a_title_is_one_trimmed_line_and_capped() {
+        assert_eq!(
+            clean_title("  Fix\nthe \t login\u{7}bug "),
+            Some("Fix the login bug".into())
+        );
+        assert_eq!(clean_title(" \n "), None);
+        assert_eq!(
+            clean_title(&"é".repeat(300)).map(|t| t.chars().count()),
+            Some(MAX_TITLE_CHARS)
+        );
+    }
+
+    #[test]
+    fn set_title_replaces_and_clears() {
+        let s = Session::new();
+        s.set_title(Some(" Rename the sidebar "));
+        assert_eq!(
+            s.title.lock().ok().and_then(|t| t.clone()).as_deref(),
+            Some("Rename the sidebar")
+        );
+        s.set_title(Some("  "));
+        assert!(s.title.lock().ok().and_then(|t| t.clone()).is_none());
     }
 
     #[tokio::test]

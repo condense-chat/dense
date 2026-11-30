@@ -2,6 +2,7 @@
 //! `dense claude` prints, as a native notification, once per app launch.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::api::Api;
@@ -51,7 +52,16 @@ impl App {
 /// Shows `label`'s savings line, at most once per launch of the desktop app
 /// this process runs under. Silent on any failure: it must never get in the
 /// way of a session.
-pub async fn app_launched(cfg: &Config, creds: &Creds, kind: &str, label: &str) {
+///
+/// `claimed` is raised once this launch's notice is ours to show, so the
+/// caller can wait for it before the process exits.
+pub async fn app_launched(
+    cfg: &Config,
+    creds: &Creds,
+    kind: &str,
+    label: &str,
+    claimed: &AtomicBool,
+) {
     if !enabled(cfg) {
         return;
     }
@@ -78,6 +88,7 @@ pub async fn app_launched(cfg: &Config, creds: &Creds, kind: &str, label: &str) 
     if !claim(&dir, &marker) {
         return;
     }
+    claimed.store(true, Ordering::SeqCst);
     let title = title(label);
     let bundle = app.exe.as_deref().and_then(bundle_of);
     let shown = tokio::task::spawn_blocking(move || show(bundle.as_deref(), &title, &line)).await;

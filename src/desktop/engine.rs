@@ -7,6 +7,8 @@
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use tokio::net::TcpStream;
@@ -31,6 +33,8 @@ const DIRECT_COMMANDS: &[&str] = &[
 const INFO_FLAGS: &[&str] = &["--version", "-v", "--help", "-h"];
 const LOG_FILE: &str = "desktop-engine.log";
 const LOG_MAX_BYTES: u64 = 1 << 20;
+/// How long an exiting engine waits to finish the launch notice it claimed.
+const NOTICE_GRACE: Duration = Duration::from_secs(5);
 const OTHER_PROVIDERS: &[&str] = &[
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_FOUNDRY",
@@ -186,10 +190,25 @@ async fn route(cfg: &Config, real: &Path, args: &[OsString]) -> Result<()> {
         probe(cfg, token).await?;
     }
     let (notice_cfg, notice_creds) = (cfg.clone(), creds.clone());
-    tokio::spawn(async move {
-        crate::notify::app_launched(&notice_cfg, &notice_creds, claude::KIND, claude::LABEL).await;
+    let claimed = Arc::new(AtomicBool::new(false));
+    let notice_claimed = Arc::clone(&claimed);
+    let notice = tokio::spawn(async move {
+        crate::notify::app_launched(
+            &notice_cfg,
+            &notice_creds,
+            claude::KIND,
+            claude::LABEL,
+            &notice_claimed,
+        )
+        .await;
     });
-    claude::run_engine(cfg, &creds, real, args).await
+    let ran = claude::run_engine(cfg, &creds, real, args).await;
+    // The desktop app starts short-lived engines too; one that claimed this
+    // launch's notice must show it before exiting, or nobody will.
+    if claimed.load(Ordering::SeqCst) {
+        let _ = tokio::time::timeout(NOTICE_GRACE, notice).await;
+    }
+    ran
 }
 
 fn runs_direct(args: &[OsString]) -> bool {

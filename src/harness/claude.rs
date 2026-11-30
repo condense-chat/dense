@@ -261,7 +261,7 @@ mod tests {
             &cfg,
             &creds,
             Some("d"),
-            "s",
+            Some("s"),
             Claude { plugin_dir: None }.kind(),
         );
         assert!(h.contains(&("x-condense-kind".to_string(), "claude_code".to_string())));

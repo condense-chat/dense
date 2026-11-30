@@ -1,6 +1,7 @@
 mod api;
 mod atomic;
 mod cli;
+mod codex_app;
 mod config;
 mod daemon;
 mod desktop;
@@ -100,11 +101,15 @@ async fn run() -> Result<()> {
         Command::Login => match auth::login(&cfg).await {
             Ok(()) => {
                 let _ = daemon::managed::after_login(&cfg).await;
+                persist::rewire_codex_app(&cfg);
                 Ok(())
             }
             Err(e) => Err(e),
         },
-        Command::Logout => auth::logout(&cfg).inspect(|()| daemon::managed::forget_switch(&cfg)),
+        Command::Logout => auth::logout(&cfg).inspect(|()| {
+            daemon::managed::forget_switch(&cfg);
+            persist::unwire_codex_app(&cfg);
+        }),
         Command::Claude { args } => harness::claude::run(&cfg, &args).await,
         Command::Opencode { args } => harness::opencode::run(&cfg, &args).await,
         Command::Persist {

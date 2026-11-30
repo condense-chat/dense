@@ -206,7 +206,13 @@ fn routed_command<T: Tool>(
     bin: &Path,
 ) -> tokio::process::Command {
     let device_id = crate::device::id(cfg).ok();
-    let headers = condense_headers(cfg, creds, device_id.as_deref(), &session.id, tool.kind());
+    let headers = condense_headers(
+        cfg,
+        creds,
+        device_id.as_deref(),
+        Some(&session.id),
+        tool.kind(),
+    );
     let targets: Vec<Target> = tool
         .dialects()
         .iter()
@@ -316,11 +322,11 @@ async fn announce<T: Tool>(api: &Api, cfg: &Config, tool: &T, cmd: &mut tokio::p
 
 /// The `x-condense-*` headers on every request — auth/user/device/session,
 /// the harness kind, plus the optional upstream override.
-fn condense_headers(
+pub(crate) fn condense_headers(
     cfg: &Config,
     creds: &Creds,
     device_id: Option<&str>,
-    session_id: &str,
+    session_id: Option<&str>,
     kind: &str,
 ) -> Vec<(String, String)> {
     let mut h = vec![("x-condense-kind".to_string(), kind.to_string())];
@@ -333,7 +339,9 @@ fn condense_headers(
     if let Some(device) = device_id {
         h.push((crate::device::HEADER.to_string(), device.to_string()));
     }
-    h.push(("x-condense-session-id".to_string(), session_id.to_string()));
+    if let Some(session) = session_id {
+        h.push(("x-condense-session-id".to_string(), session.to_string()));
+    }
     if let Some(upstream) = cfg.upstream() {
         h.push(("x-condense-upstream-url".to_string(), upstream.to_string()));
     }

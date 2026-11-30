@@ -32,6 +32,7 @@ struct RemoteCache {
 
 pub struct Session {
     pub id: String,
+    thread_titles: crate::codex_titles::Titles,
     title: Arc<Mutex<Option<String>>>,
 }
 
@@ -44,6 +45,7 @@ impl Session {
     pub fn new() -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
+            thread_titles: Arc::default(),
             title: Arc::default(),
         }
     }
@@ -60,6 +62,12 @@ impl Session {
         }
     }
 
+    /// Names by the tool's own thread id, for a tool that can't tell which of
+    /// its chats this session is; the server keeps only the one it has seen.
+    pub fn thread_titles(&self) -> crate::codex_titles::Titles {
+        Arc::clone(&self.thread_titles)
+    }
+
     /// Spawn a background task heartbeating every [`HEARTBEAT_SECS`] until the
     /// returned handle is aborted. The body is rebuilt per beat so cwd/branch
     /// track a long session. `repo` adds the git remote and HEAD.
@@ -67,6 +75,7 @@ impl Session {
         let api = api.clone();
         let id = self.id.clone();
         let title = Arc::clone(&self.title);
+        let thread_titles = Arc::clone(&self.thread_titles);
         tokio::spawn(async move {
             let mut remotes = RemoteCache::default();
             loop {
@@ -74,6 +83,9 @@ impl Session {
                 let mut body = body_in(&cwd, &id, &mut remotes, repo).await;
                 if let Some(t) = title.lock().ok().and_then(|t| t.clone()) {
                     body["title"] = t.into();
+                }
+                if let Some(names) = thread_titles.lock().ok().filter(|n| !n.is_empty()) {
+                    body["thread_titles"] = serde_json::json!(*names);
                 }
                 api.post_forget("/v1/sessions/heartbeat", &body).await;
                 tokio::time::sleep(Duration::from_secs(HEARTBEAT_SECS)).await;

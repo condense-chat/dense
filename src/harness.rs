@@ -8,6 +8,7 @@ pub mod claude;
 pub mod codex;
 pub mod commands;
 pub mod opencode;
+mod pane;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -188,9 +189,26 @@ pub async fn launch_engine<T: Tool>(
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let pin = Pin::of(&lossy);
+    let in_pane = pane::is_stream_json(&lossy);
+    if in_pane {
+        cmd.stdout(Stdio::piped());
+    }
 
     let stops = stop_signals();
     let mut child = cmd.spawn().ctx(format!("launching {}", bin.display()))?;
+    let relay = child.stdout.take().map(|out| {
+        let (cfg, creds, kind) = (cfg.clone(), creds.clone(), tool.kind());
+        let line = async move {
+            let api = Api::authed(&cfg, &creds).ok()?;
+            savings_line(&api, kind, BANNER_TIMEOUT).await
+        };
+        tokio::spawn(pane::relay(
+            out,
+            tokio::io::stdout(),
+            line,
+            iso_now(SystemTime::now()),
+        ))
+    });
     let notice = crate::notify::Notice::start(cfg, creds, tool.kind(), tool.label());
     let routed = routed_span(cfg, tool.kind(), pin, child.id());
     crate::desktop::engine::log(
@@ -201,6 +219,10 @@ pub async fn launch_engine<T: Tool>(
     let heartbeat = session.start_heartbeat(&api, repo);
     let signals = forward_signals(stops, child.id());
     let status = child.wait().await;
+    if let Some(relay) = relay {
+        // Drains what the engine wrote before it exited.
+        let _ = tokio::time::timeout(SESSION_END_TIMEOUT, relay).await;
+    }
     signals.abort();
     heartbeat.abort();
     if let Some(g) = routed {
@@ -455,6 +477,22 @@ fn week_query(now: SystemTime) -> String {
     format!("?start={}&end={}", ymd(today - 6), ymd(today))
 }
 
+/// `now` as an RFC 3339 UTC timestamp with milliseconds.
+fn iso_now(now: SystemTime) -> String {
+    let ms = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let secs = ms / 1_000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    format!(
+        "{}T{:02}:{:02}:{:02}.{:03}Z",
+        ymd(days),
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60,
+        ms % 1_000
+    )
+}
+
 /// Days since 1970-01-01 as `YYYY-MM-DD` (Hinnant's `civil_from_days`).
 fn ymd(days: i64) -> String {
     let z = days + 719_468;
@@ -523,6 +561,12 @@ mod tests {
         });
         assert_eq!(text(&flat, "claude_code"), None);
         assert_eq!(text(&json!({}), "claude_code"), None);
+    }
+
+    #[test]
+    fn iso_now_is_rfc3339_utc() {
+        let t = UNIX_EPOCH + Duration::from_millis(1_796_042_741_123);
+        assert_eq!(iso_now(t), "2026-11-30T12:45:41.123Z");
     }
 
     #[test]

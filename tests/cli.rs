@@ -440,6 +440,10 @@ fn a_fresh_setup_routes_the_desktop_apps_by_default() {
     let out = run(&["setup"]);
     let desktop = out.find("Route Claude Desktop").expect("desktop question");
     assert!(out[desktop..].contains("Using default: yes"), "{out}");
+    let codex = out
+        .find("Route the Codex app through condense?")
+        .expect("codex question");
+    assert!(out[codex..].contains("Using default: yes"), "{out}");
     assert!(
         out.contains("The Codex app is set up to use Condense"),
         "{out}"

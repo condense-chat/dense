@@ -24,7 +24,7 @@ curl -fsSL https://cli.condense.chat/unix | sh
 irm https://cli.condense.chat/nt | iex
 ```
 
-The installer opens setup and signs you in to Condense through your browser. Setup preselects the agents it finds and also routes the Claude desktop app (its local Code sessions) and the Codex app; without a terminal it takes these defaults. **For a one-session trial, press Space to uncheck each selected agent, then Enter, and answer No for Claude Desktop.** Undo later with `dense unpersist codex` (the Codex CLI and app) or `dense claude-desktop uninstall`. [View the install scripts](https://github.com/condense-chat/dense/tree/main/install).
+The installer opens setup and signs you in to Condense through your browser. Setup preselects the agents it finds and also routes the Claude desktop app (its local Code sessions) and the Codex app; without a terminal it takes these defaults. **For a one-session trial, press Space to uncheck each selected agent, then Enter, and answer No for Claude Desktop and the Codex app.** Undo later with `dense unpersist codex` (the Codex CLI and app) or `dense claude-desktop uninstall`. [View the install scripts](https://github.com/condense-chat/dense/tree/main/install).
 
 ## Try one session
 

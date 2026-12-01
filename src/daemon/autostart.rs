@@ -48,8 +48,8 @@ pub fn install(cfg: &Config) -> Result<Report> {
     }
     std::fs::create_dir_all(cfg.daemon_dir()).ctx("creating dense daemon dir")?;
     let mut notes = Vec::new();
-    if holds_other_profile(&path, &cfg.api_base_url) {
-        notes.push("replaced the autostart entry of another profile".to_string());
+    if let Some(note) = replaced_note(cfg, &path) {
+        notes.push(note);
     }
     let entry = render(cfg, &exe, &args, &env_vars());
     let entry = if cfg!(windows) {
@@ -221,8 +221,51 @@ fn env_vars() -> Vec<(String, String)> {
         .collect()
 }
 
-fn holds_other_profile(entry: &Path, api_url: &str) -> bool {
-    std::fs::read(entry).is_ok_and(|raw| !decode_entry(&raw).contains(api_url))
+/// What to tell the user when the entry being overwritten ran the daemon
+/// for another condense server: there is one entry per machine.
+fn replaced_note(cfg: &Config, entry: &Path) -> Option<String> {
+    let raw = std::fs::read(entry).ok()?;
+    let old = decode_entry(&raw);
+    if old.contains(&cfg.api_base_url) {
+        return None;
+    }
+    let Some(url) = entry_url(&old) else {
+        return Some(format!(
+            "The background service was set up by another dense install; it now runs for `{}`. \
+             Run `dense daemon install` from that install to get it back.",
+            cfg.profile()
+        ));
+    };
+    let named = cfg
+        .list_cached_profiles()
+        .into_iter()
+        .chain(std::iter::once("prod".to_string()))
+        .find(|n| {
+            let p = if n == "prod" {
+                Some(crate::profile::Profile::prod())
+            } else {
+                cfg.load_cached_profile(n)
+            };
+            p.is_some_and(|p| p.api_url.trim_end_matches('/') == url.trim_end_matches('/'))
+        });
+    let was = named.map_or_else(|| format!("`{url}`"), |n| format!("profile `{n}` ({url})"));
+    Some(format!(
+        "The background service ran for {was}; it now runs for profile `{}` instead, \
+         since there is one per computer. Claude Desktop and editor routing for {was} \
+         is no longer kept up to date. To switch it back: `dense --url {url} daemon install`.",
+        cfg.profile()
+    ))
+}
+
+/// The `--url` the entry passes to `dense`, whatever the entry's format.
+fn entry_url(entry: &str) -> Option<String> {
+    let rest = &entry[entry.find("--url")? + "--url".len()..];
+    let start = rest.find("http")?;
+    let url: String = rest[start..]
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !matches!(c, '<' | '"' | '\''))
+        .collect();
+    (!url.is_empty()).then_some(url)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -378,6 +421,46 @@ mod tests {
     }
 
     #[test]
+    fn the_old_url_is_read_back_from_every_entry_format() {
+        let exe = Path::new("/bin/dense");
+        let url = "http://api.dev.condense.localhost";
+        for entry in [
+            render_launchd(Path::new("/tmp/log"), exe, &args(url), &[]),
+            render_systemd(exe, &args(url), &[]),
+            render_vbs(exe, &args(url)),
+        ] {
+            assert_eq!(entry_url(&entry).as_deref(), Some(url), "{entry}");
+        }
+    }
+
+    #[test]
+    fn replacing_another_profiles_service_says_which_and_how_back() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = Config::for_test(root.path(), "http://127.0.0.1:9");
+        let entry = root.path().join("entry");
+        let old = "https://api.condense.chat";
+        std::fs::write(
+            &entry,
+            render_systemd(Path::new("/bin/dense"), &args(old), &[]),
+        )
+        .unwrap();
+        let note = replaced_note(&cfg, &entry).unwrap();
+        assert!(note.contains("profile `prod`"), "{note}");
+        assert!(
+            note.contains(&format!("dense --url {old} daemon install")),
+            "{note}"
+        );
+
+        std::fs::write(
+            &entry,
+            render_systemd(Path::new("/bin/dense"), &args("http://127.0.0.1:9"), &[]),
+        )
+        .unwrap();
+        assert!(replaced_note(&cfg, &entry).is_none());
+        assert!(replaced_note(&cfg, &root.path().join("missing")).is_none());
+    }
+
+    #[test]
     fn the_entry_runs_a_command_the_cli_accepts() {
         use clap::Parser;
 
@@ -480,13 +563,18 @@ mod tests {
     fn another_profiles_entry_is_recognised_in_either_encoding() {
         let root = tempfile::tempdir().unwrap();
         let entry = root.path().join("entry");
-        let body = "--url https://a.example\r\n";
+        let body = "--url https://b.example\r\n";
+        let here = Config::for_test(root.path(), "https://a.example");
+        let there = Config::for_test(root.path(), "https://b.example");
         for raw in [utf16_le(body), body.as_bytes().to_vec()] {
             std::fs::write(&entry, raw).unwrap();
-            assert!(!holds_other_profile(&entry, "https://a.example"));
-            assert!(holds_other_profile(&entry, "https://b.example"));
+            let note = replaced_note(&here, &entry).expect("replaced");
+            assert!(
+                note.contains("dense --url https://b.example daemon install"),
+                "{note}"
+            );
+            assert!(replaced_note(&there, &entry).is_none());
         }
-        assert!(!holds_other_profile(&root.path().join("gone"), "x"));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

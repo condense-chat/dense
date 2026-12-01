@@ -1,8 +1,8 @@
 //! `dense setup` — the first-run wizard the installer hands off to. Signs in
-//! when no creds exist, asks which tools and whether Claude Desktop to route
-//! through condense and whether to wire PATH, then tells the user how to
-//! start. Every default is yes: installed tools, the Codex app (it rides on
-//! `codex`) and Claude Desktop are all routed unless the user says no. Run via `curl … | sh`, the installer
+//! when no creds exist, asks which tools, whether to wire PATH, and whether
+//! to route Claude Desktop and the Codex app through condense, then tells the
+//! user how to start. Every default is yes: installed tools and both desktop
+//! apps are routed unless the user says no. Run via `curl … | sh`, the installer
 //! reconnects stdin to the tty so the prompts work; with no tty it explains
 //! and uses defaults.
 
@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::api::auth;
 use crate::config::Config;
-use crate::{Result, daemon, desktop, env_file, persist, ui};
+use crate::{Result, codex_app, daemon, desktop, env_file, persist, tool, ui};
 
 pub async fn run(cfg: &Config) -> Result<()> {
     let interactive = ui::interactive();
@@ -68,6 +68,21 @@ fn ask_desktop(interactive: bool) -> Option<bool> {
     )
 }
 
+/// Ask about the Codex app when it or the `codex` CLI is here; `Some(None)`
+/// when there is nothing to ask about.
+fn ask_codex_app(cfg: &Config, interactive: bool) -> Option<Option<bool>> {
+    if !codex_app::detected(cfg) && tool::resolve_real(cfg, "codex").is_err() {
+        return Some(None);
+    }
+    ask(
+        interactive,
+        "Route the Codex app through condense?",
+        "Points the Codex app's settings (~/.codex/config.toml) at condense; it keeps its own sign-in. Undo with `dense unpersist codex`.",
+        true,
+    )
+    .map(Some)
+}
+
 fn cancelled(interactive: bool) -> Result<()> {
     if interactive {
         ui::hint("Try again", "dense setup");
@@ -108,8 +123,10 @@ fn path_warnings(cfg: &Config, tools: &[String], wiring: &env_file::PathWiring) 
 /// installed set.
 fn pick_tools(cfg: &Config, interactive: bool) -> Option<Vec<String>> {
     let question = "Which tools should always go through condense?";
-    let explain = "Selected tools use Condense whenever you run them (for example, `claude`). `codex` also covers the Codex app. Unchecked tools still work with `dense <tool>`.";
-    let installed = daemon::switch::installed(cfg);
+    let explain = "Selected tools use Condense whenever you run them (for example, `claude`). Unchecked tools still work with `dense <tool>`.";
+    let mut installed = daemon::switch::installed(cfg);
+    // The Codex app gets its own question; here `codex` means the CLI.
+    installed.retain(|n| n != "codex" || tool::resolve_real(cfg, n).is_ok());
     if !interactive {
         let default = if installed.is_empty() {
             "none".to_string()
@@ -168,7 +185,7 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
     ui::title("Setup");
     ui::field("Source", env!("CARGO_PKG_REPOSITORY"));
 
-    let Some(tools) = pick_tools(cfg, interactive) else {
+    let Some(picked) = pick_tools(cfg, interactive) else {
         return cancelled(interactive);
     };
 
@@ -185,11 +202,22 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
         return cancelled(interactive);
     };
 
+    let Some(route_codex_app) = ask_codex_app(cfg, interactive) else {
+        return cancelled(interactive);
+    };
+
     let wiring = env_file::ensure_env(cfg, modify_path)?;
     persist::remember_path_choice(cfg, modify_path)?;
     if let env_file::PathWiring::Manual(notes) = &wiring {
         ui::warning(notes.join("\n"));
     }
+    // A Yes rides on the `codex` record (that is what keeps the app routed);
+    // a No is remembered so the record covers only the CLI.
+    let mut tools = picked.clone();
+    if route_codex_app == Some(true) && !tools.iter().any(|t| t == "codex") {
+        tools.push("codex".to_string());
+    }
+    persist::set_codex_app_choice(cfg, route_codex_app.filter(|want| !want))?;
     if !tools.is_empty() {
         let mut report = persist::install_shims(cfg, &tools)?;
         persist::wire_claude(cfg, &mut report)?;
@@ -209,8 +237,12 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
             ui::warning(warning);
         }
     }
-    for warning in path_warnings(cfg, &tools, &wiring) {
+    for warning in path_warnings(cfg, &picked, &wiring) {
         ui::warning(warning);
+    }
+    if route_codex_app == Some(false) {
+        persist::apply_codex_app_no(cfg);
+        ui::note("The Codex app is left as is");
     }
     if route_desktop {
         match desktop::route(cfg, None, true) {
@@ -233,8 +265,8 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
     }
 
     ui::success("Setup complete");
-    ui::note(persist_summary(&tools));
-    ui::note(start_hint(&tools));
+    ui::note(persist_summary(&picked));
+    ui::note(start_hint(&picked));
     Ok(())
 }
 
@@ -245,5 +277,13 @@ mod tests {
     #[test]
     fn without_a_terminal_claude_desktop_is_routed() {
         assert_eq!(ask_desktop(false), Some(true));
+    }
+
+    #[test]
+    fn without_a_terminal_the_codex_app_is_routed() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = Config::for_test(root.path(), "http://127.0.0.1:9");
+        std::fs::create_dir_all(root.path().join(".codex")).unwrap();
+        assert_eq!(ask_codex_app(&cfg, false), Some(Some(true)));
     }
 }

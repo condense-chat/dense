@@ -41,6 +41,10 @@ const WRAPPER_KEY: &str = "claudeCode.claudeProcessWrapper";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Record {
+    /// `Some(false)`: the user said No to the Codex app, so a persisted
+    /// `codex` covers only the CLI. Cleared by `dense persist codex`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_app: Option<bool>,
     /// The user refused PATH wiring, which the daemon has to respect too.
     /// `None` on a record from before dense remembered the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +88,19 @@ enum Wire<'a> {
     Set(&'a str),
 }
 
+impl Record {
+    /// Whether dense should keep the Codex app pointed at condense.
+    pub fn codex_app_wanted(&self) -> bool {
+        self.tools.contains_key("codex") && self.codex_app != Some(false)
+    }
+}
+
+/// Act on setup's No to the Codex app: take dense's provider back out if an
+/// earlier install put it there. A file without it is never rewritten.
+pub fn apply_codex_app_no(cfg: &Config) {
+    unwire_codex_app(cfg);
+}
+
 /// Whether a VS Code-family editor has run here, i.e. there's an extension
 /// for dense to route.
 pub fn has_editors(cfg: &Config) -> bool {
@@ -123,7 +140,7 @@ pub fn install_shims(cfg: &Config, targets: &[String]) -> Result<ShimReport> {
             .push((spec.name.to_string(), shim_path(cfg, spec.name)));
     }
     save_record(cfg, &rec)?;
-    if report.persisted.iter().any(|(name, _)| name == "codex") {
+    if rec.codex_app_wanted() && report.persisted.iter().any(|(name, _)| name == "codex") {
         wire_codex_app(cfg, &mut report);
     }
     Ok(report)
@@ -155,6 +172,10 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub fn persist(cfg: &Config, targets: &[String], modify_path: bool) -> Result<()> {
     let progress = ui::progress("Setting up automatic routing...");
     let wiring = env_file::ensure_env(cfg, modify_path)?;
+    if select(targets)?.iter().any(|s| s.name == "codex") {
+        // Persisting `codex` covers the app again, even after a No in setup.
+        set_codex_app_choice(cfg, None)?;
+    }
     let mut report = install_shims(cfg, targets)?;
     wire_claude(cfg, &mut report)?;
     remember_path_choice(cfg, modify_path)?;
@@ -196,6 +217,13 @@ pub fn persist(cfg: &Config, targets: &[String], modify_path: bool) -> Result<()
 pub fn remember_path_choice(cfg: &Config, modify_path: bool) -> Result<()> {
     let mut rec = load_record(cfg);
     rec.no_modify_path = Some(!modify_path);
+    save_record(cfg, &rec)
+}
+
+/// Record the Codex app answer, before shims are written so they obey it.
+pub fn set_codex_app_choice(cfg: &Config, choice: Option<bool>) -> Result<()> {
+    let mut rec = load_record(cfg);
+    rec.codex_app = choice;
     save_record(cfg, &rec)
 }
 
@@ -268,7 +296,7 @@ pub fn report_codex_app(report: &ShimReport) {
 /// Re-point the Codex app after a login changed the token, if `codex` is
 /// persisted.
 pub fn rewire_codex_app(cfg: &Config) {
-    if !load_record(cfg).tools.contains_key("codex") {
+    if !load_record(cfg).codex_app_wanted() {
         return;
     }
     let mut report = ShimReport::default();
@@ -428,7 +456,7 @@ fn editor_settings(cfg: &Config) -> Vec<PathBuf> {
 /// The daemon's Codex job: a regenerated device id or a hand edit puts the
 /// provider back, never over one the user picked.
 fn repair_codex_app(cfg: &Config) {
-    if !load_record(cfg).tools.contains_key("codex") {
+    if !load_record(cfg).codex_app_wanted() {
         return;
     }
     let path = codex_app::config_path(cfg);
@@ -617,6 +645,72 @@ fn write_shim(cfg: &Config, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn logged_in_with_codex_config(root: &Path) -> (Config, PathBuf) {
+        let cfg = Config::for_test(root, "http://127.0.0.1:9");
+        std::fs::create_dir_all(cfg.token_file().parent().unwrap()).unwrap();
+        std::fs::write(cfg.token_file(), "tok\n").unwrap();
+        let config = codex_app::config_path(&cfg);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "model = \"gpt-5\"\n").unwrap();
+        (cfg, config)
+    }
+
+    #[test]
+    fn a_no_to_the_codex_app_keeps_its_settings_untouched_with_the_cli_routed() {
+        let root = tempfile::tempdir().unwrap();
+        let (cfg, config) = logged_in_with_codex_config(root.path());
+        let before = std::fs::read(&config).unwrap();
+        set_codex_app_choice(&cfg, Some(false)).unwrap();
+
+        let report = install_shims(&cfg, &["codex".to_string()]).unwrap();
+        assert!(shim_path(&cfg, "codex").exists());
+        assert!(report.codex_app.is_none());
+        repair_codex_app(&cfg);
+        rewire_codex_app(&cfg);
+        apply_codex_app_no(&cfg);
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+    }
+
+    #[test]
+    fn a_no_survives_the_switch_and_persisting_codex_lifts_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (cfg, config) = logged_in_with_codex_config(root.path());
+        set_codex_app_choice(&cfg, Some(false)).unwrap();
+        install_shims(&cfg, &["codex".to_string()]).unwrap();
+        remove_shims(&cfg, &["codex".to_string()]).unwrap();
+        install_shims(&cfg, &["codex".to_string()]).unwrap();
+        assert!(!load_record(&cfg).codex_app_wanted());
+        assert!(
+            !std::fs::read_to_string(&config)
+                .unwrap()
+                .contains("condense_app")
+        );
+
+        persist(&cfg, &["codex".to_string()], false).unwrap();
+        assert!(load_record(&cfg).codex_app_wanted());
+        assert!(
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .contains("condense_app")
+        );
+    }
+
+    #[test]
+    fn a_no_takes_out_what_an_earlier_install_put_in() {
+        let root = tempfile::tempdir().unwrap();
+        let (cfg, config) = logged_in_with_codex_config(root.path());
+        let before = std::fs::read(&config).unwrap();
+        install_shims(&cfg, &["codex".to_string()]).unwrap();
+        assert!(
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .contains("condense_app")
+        );
+        set_codex_app_choice(&cfg, Some(false)).unwrap();
+        apply_codex_app_no(&cfg);
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+    }
 
     #[test]
     fn a_shim_never_points_at_a_binary_that_is_gone() {

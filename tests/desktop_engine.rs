@@ -1291,10 +1291,11 @@ fn a_regular_user_enrols_nothing_and_checks_only_once() {
 }
 
 #[test]
-fn setup_offers_desktop_before_it_is_installed_and_defaults_to_no() {
+fn setup_routes_desktop_before_it_is_installed_by_default() {
     let rig = Rig::new();
     rig.log_in();
     rig.reply_to_heartbeats(REGULAR);
+    rig.fake_service_manager();
     let out = run(rig.dense().arg("setup"));
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -1303,14 +1304,17 @@ fn setup_offers_desktop_before_it_is_installed_and_defaults_to_no() {
         "{said}"
     );
     assert!(said.contains("hasn't run on this computer yet"), "{said}");
-    assert!(!rig.routing_file().exists());
+    assert!(said.contains("dense claude-desktop uninstall"), "{said}");
+    assert!(rig.routing_file().exists());
+    assert!(rig.entry().exists());
 }
 
 #[test]
-fn setup_offers_an_installed_desktop_and_leaves_it_alone_by_default() {
+fn setup_routes_an_installed_desktop_by_default_and_uninstall_restores_it() {
     let rig = Rig::new();
     rig.log_in();
     rig.reply_to_heartbeats(REGULAR);
+    rig.fake_service_manager();
     let dir = rig.publish_desktop("2.1.309");
     let out = run(rig.dense().arg("setup"));
     let said = String::from_utf8_lossy(&out.stdout);
@@ -1320,6 +1324,11 @@ fn setup_offers_an_installed_desktop_and_leaves_it_alone_by_default() {
         "{said}"
     );
     assert!(!said.contains("hasn't run on this computer yet"), "{said}");
+    assert_eq!(fs::read(dir.join("claude.real")).expect("engine"), ENGINE);
+    assert!(rig.routing_file().exists());
+
+    let out = run(rig.dense().args(["claude-desktop", "uninstall"]));
+    assert!(out.status.success(), "{}", stderr(&out));
     assert!(!dir.join("claude.real").exists());
     assert!(!rig.routing_file().exists());
 }

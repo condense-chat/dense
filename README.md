@@ -24,7 +24,7 @@ curl -fsSL https://cli.condense.chat/unix | sh
 irm https://cli.condense.chat/nt | iex
 ```
 
-The installer opens setup and signs you in to Condense through your browser. Setup preselects the agents it finds. **For a one-session trial, press Space to uncheck each selected agent, then Enter.** [View the install scripts](https://github.com/condense-chat/dense/tree/main/install).
+The installer opens setup and signs you in to Condense through your browser. Setup preselects the agents it finds and also routes the Claude desktop app (its local Code sessions) and the Codex app; without a terminal it takes these defaults. **For a one-session trial, press Space to uncheck each selected agent, then Enter, and answer No for Claude Desktop.** Undo later with `dense unpersist codex` (the Codex CLI and app) or `dense claude-desktop uninstall`. [View the install scripts](https://github.com/condense-chat/dense/tree/main/install).
 
 ## Try one session
 
@@ -76,7 +76,9 @@ Run `dense status` to check your login and `dense doctor` to check the installat
 | Command | What it does |
 | --- | --- |
 | `dense login / dense logout` | Sign this machine in or out. |
-| `dense setup` | Change which agents use Condense. |
+| `dense setup` | Change which agents and desktop apps use Condense. |
+| `dense unpersist <tool>` | Stop routing a tool automatically; `codex` also covers the Codex app. |
+| `dense claude-desktop uninstall` | Stop routing Claude Desktop and restore its engines. |
 | `dense info [SESSION]` | See savings and account settings, or inspect a session. Includes token split charts. Add `--details` for exact counts and IDs; `--bar`, `--matrix`, and `--json` are also available. |
 | `dense usage claude` | Check Claude limits and estimated gain. Use --json for usage data or --attributed-only to exclude untagged requests. |
 | `dense status` | See your login, tool setup, and background service. Add `--details` for server and diagnostic information. |

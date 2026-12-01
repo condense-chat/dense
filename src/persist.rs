@@ -108,10 +108,13 @@ pub fn install_shims(cfg: &Config, targets: &[String]) -> Result<ShimReport> {
             }
             Err(_) => {
                 rec.tools.insert(spec.name.to_string(), String::new());
-                report.warnings.push(format!(
-                    "`{}` is not on PATH yet — shim installed; install it: {}",
-                    spec.name, spec.install_hint
-                ));
+                // The Codex app needs no CLI: the record is what routes it.
+                if !(spec.name == "codex" && codex_app::detected(cfg)) {
+                    report.warnings.push(format!(
+                        "`{}` is not on PATH yet — shim installed; install it: {}",
+                        spec.name, spec.install_hint
+                    ));
+                }
             }
         }
         write_shim(cfg, spec.name)?;
@@ -161,10 +164,7 @@ pub fn persist(cfg: &Config, targets: &[String], modify_path: bool) -> Result<()
         ui::success(format!("`{name}` is set up to use Condense"));
         ui::detail(format!("Launcher: {}", shim.display()));
     }
-    if let Some(config) = &report.codex_app {
-        ui::success("The Codex app is set up to use Condense");
-        ui::detail(format!("Settings: {}", config.display()));
-    }
+    report_codex_app(&report);
     for settings in &report.editors {
         ui::success("Claude Code in your editor is set up to use Condense");
         ui::detail(format!("Settings: {}", settings.display()));
@@ -250,6 +250,18 @@ pub fn report_wiring(cfg: &Config, wiring: &env_file::PathWiring) {
                 env_file::reload_hint(cfg)
             ));
         }
+    }
+}
+
+/// Say the Codex app now uses Condense, where, and how to undo it.
+pub fn report_codex_app(report: &ShimReport) {
+    if let Some(config) = &report.codex_app {
+        ui::success("The Codex app is set up to use Condense");
+        ui::detail(format!("Settings: {}", config.display()));
+        ui::detail(format!(
+            "Takes effect when the Codex app restarts. Undo with `{}`",
+            ui::cyan("dense unpersist codex")
+        ));
     }
 }
 

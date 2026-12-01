@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
     name = "dense",
     version,
     about = "Use your coding tools through Condense",
-    after_help = "Start here:\n  dense setup                   Set up login and your tools\n  dense claude                  Try one Claude Code session\n  dense claude-desktop install   Connect Claude Desktop\n  dense status                  See what's configured\n\nLearn more: dense <command> --help",
+    after_help = "Start here:\n  dense setup                   Set up login, your tools and desktop apps\n  dense claude                  Try one Claude Code session\n  dense claude-desktop install   Connect Claude Desktop\n  dense status                  See what's configured\n\nLearn more: dense <command> --help",
     styles = help_styles()
 )]
 pub struct Cli {
@@ -117,7 +117,8 @@ pub enum Command {
     /// Manage the dense binary itself.
     #[command(subcommand, name = "self")]
     SelfCmd(SelfCommand),
-    /// Set up login and choose which tools use Condense.
+    /// Set up login and choose which tools use Condense. Routes Claude
+    /// Desktop and the Codex app unless told not to.
     Setup,
     /// See your login and how each tool uses Condense.
     Status {

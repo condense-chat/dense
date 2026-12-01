@@ -395,3 +395,60 @@ fn info_formats_keep_json_clean_and_default_compact() {
     }
     server.join().expect("server");
 }
+
+/// A fresh, non-interactive setup with only the Codex app on the machine
+/// routes it and Claude Desktop by default, and each has a working undo.
+#[cfg(unix)]
+#[test]
+fn a_fresh_setup_routes_the_desktop_apps_by_default() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    let profile = h.join(".config/dense/127.0.0.1-9");
+    std::fs::create_dir_all(&profile).expect("profile");
+    std::fs::write(profile.join("token"), "dk_test").expect("token");
+    std::fs::create_dir_all(h.join(".codex")).expect("codex home");
+    std::fs::write(h.join(".codex/config.toml"), "model = \"m\"\n").expect("codex config");
+    // The service manager is stubbed so nothing outside this HOME starts.
+    let stubs = h.join("stub");
+    std::fs::create_dir_all(&stubs).expect("stubs");
+    for name in ["launchctl", "systemctl"] {
+        let path = stubs.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let run = |args: &[&str]| {
+        let out = dense()
+            .args(args)
+            .env_clear()
+            .env("HOME", h)
+            .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
+            .env("TERM", "dumb")
+            .env("CONDENSE_URL", "http://127.0.0.1:9")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run");
+        assert!(out.status.success(), "{args:?} failed");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let config = || std::fs::read_to_string(h.join(".codex/config.toml")).expect("config");
+
+    let out = run(&["setup"]);
+    let desktop = out.find("Route Claude Desktop").expect("desktop question");
+    assert!(out[desktop..].contains("Using default: yes"), "{out}");
+    assert!(
+        out.contains("The Codex app is set up to use Condense"),
+        "{out}"
+    );
+    assert!(out.contains("dense unpersist codex"), "{out}");
+    assert!(!out.contains("not on PATH yet"), "{out}");
+    assert!(config().contains("model_provider = \"condense_app\""));
+
+    run(&["unpersist", "codex"]);
+    assert_eq!(config(), "model = \"m\"\n");
+    run(&["claude-desktop", "uninstall"]);
+}

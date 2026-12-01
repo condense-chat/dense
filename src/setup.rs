@@ -1,7 +1,8 @@
 //! `dense setup` — the first-run wizard the installer hands off to. Signs in
 //! when no creds exist, asks which tools and whether Claude Desktop to route
 //! through condense and whether to wire PATH, then tells the user how to
-//! start. Run via `curl … | sh`, the installer
+//! start. Every default is yes: installed tools, the Codex app (it rides on
+//! `codex`) and Claude Desktop are all routed unless the user says no. Run via `curl … | sh`, the installer
 //! reconnects stdin to the tty so the prompts work; with no tty it explains
 //! and uses defaults.
 
@@ -9,7 +10,7 @@ use std::path::Path;
 
 use crate::api::auth;
 use crate::config::Config;
-use crate::{Result, daemon, desktop, env_file, persist, tool, ui};
+use crate::{Result, daemon, desktop, env_file, persist, ui};
 
 pub async fn run(cfg: &Config) -> Result<()> {
     let interactive = ui::interactive();
@@ -63,7 +64,7 @@ fn ask_desktop(interactive: bool) -> Option<bool> {
         interactive,
         "Route Claude Desktop through condense?",
         explain,
-        false,
+        true,
     )
 }
 
@@ -107,11 +108,8 @@ fn path_warnings(cfg: &Config, tools: &[String], wiring: &env_file::PathWiring) 
 /// installed set.
 fn pick_tools(cfg: &Config, interactive: bool) -> Option<Vec<String>> {
     let question = "Which tools should always go through condense?";
-    let explain = "Selected tools use Condense whenever you run them (for example, `claude`). Unchecked tools still work with `dense <tool>`.";
-    let installed: Vec<String> = persist::names()
-        .filter(|name| tool::resolve_real(cfg, name).is_ok())
-        .map(str::to_string)
-        .collect();
+    let explain = "Selected tools use Condense whenever you run them (for example, `claude`). `codex` also covers the Codex app. Unchecked tools still work with `dense <tool>`.";
+    let installed = daemon::switch::installed(cfg);
     if !interactive {
         let default = if installed.is_empty() {
             "none".to_string()
@@ -195,6 +193,7 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
     if !tools.is_empty() {
         let mut report = persist::install_shims(cfg, &tools)?;
         persist::wire_claude(cfg, &mut report)?;
+        persist::report_codex_app(&report);
         for settings in &report.editors {
             ui::note("Claude Code in your editor is set up to use Condense");
             ui::detail(format!("Settings: {}", settings.display()));
@@ -223,6 +222,10 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
                 for (label, value) in &report.fields {
                     ui::field(label, value);
                 }
+                ui::detail(format!(
+                    "Undo with `{}`",
+                    ui::cyan("dense claude-desktop uninstall")
+                ));
                 desktop::coverage(0);
             }
             Err(e) => ui::warning(format!("Claude Desktop not routed: {e}")),
@@ -233,4 +236,14 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
     ui::note(persist_summary(&tools));
     ui::note(start_hint(&tools));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_terminal_claude_desktop_is_routed() {
+        assert_eq!(ask_desktop(false), Some(true));
+    }
 }

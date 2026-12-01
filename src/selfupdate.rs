@@ -54,6 +54,7 @@ pub async fn uninstall(cfg: &Config) -> Result<()> {
     }
     daemon::managed::report_uninstall(cfg).await;
     persist::unwire_editors(cfg);
+    persist::unwire_codex_app(cfg);
     for name in persist::load_record(cfg).tools.keys() {
         let path = persist::shim_path(cfg, name);
         complete &= removed(std::fs::remove_file(&path), &path);

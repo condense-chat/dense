@@ -3,7 +3,18 @@
 All notable changes to dense. Format follows Conventional Commits; versions
 are computed by git-cliff.
 
-## [0.15.2] - 2026-11-11
+## [0.15.3] - 2026-12-02
+
+### Bug Fixes
+- Take dense out of the Codex app's settings
+
+### CI
+- Fix clippy 1.100 ordering config and url advisory
+
+### Features
+- Route the Codex desktop app via persist- Route Claude Desktop and the Codex app by default- Ask about the Codex app and explain a replaced background service
+
+## [0.15.2] - 2026-11-12
 
 ### Bug Fixes
 - Route built-in keyless free models- Update rustix for RUSTSEC-2026-0486

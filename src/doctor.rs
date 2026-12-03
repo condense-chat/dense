@@ -31,6 +31,14 @@ pub async fn run(cfg: &Config) -> Result<()> {
             "not found — https://docs.claude.com/en/docs/claude-code",
         ),
     }
+    if let Ok(p) = tool::resolve_real(cfg, "kimchi") {
+        line(true, "kimchi detected", &p.display().to_string());
+        line(
+            true,
+            "Kimchi providers routed",
+            "any OpenAI- or Anthropic-compatible provider, the Kimchi gateway included",
+        );
+    }
 
     let creds = auth::load_creds(cfg);
     line(

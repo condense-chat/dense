@@ -2,7 +2,7 @@
 
 [condense.chat](https://condense.chat) · [condense.chat/docs](https://condense.chat/docs/) · [helm.condense.chat](https://helm.condense.chat)
 
-**Use fewer tokens in Claude Code, Codex, and OpenCode.** A long debugging session can send the same file reads, diffs, and test logs to the model dozens of times. The open-source `dense` CLI launches your coding agent and routes its model requests through Condense’s hosted compression proxy.
+**Use fewer tokens in Claude Code, Codex, OpenCode, and Kimchi.** A long debugging session can send the same file reads, diffs, and test logs to the model dozens of times. The open-source `dense` CLI launches your coding agent and routes its model requests through Condense’s hosted compression proxy.
 
 **63.8% lower estimated model cost** across 64 recorded coding sessions. Replaying all 11,712 turns at Claude Opus 4.8 rates put the baseline at $861.28 and condense at $312.20. [See the benchmark replay](#reproduce-the-benchmark).
 
@@ -10,7 +10,7 @@
 
 ## Install
 
-Start with Claude Code, Codex, or OpenCode installed and working on your machine.
+Start with Claude Code, Codex, OpenCode, or Kimchi installed and working on your machine.
 
 ### macOS and Linux
 
@@ -30,13 +30,24 @@ The installer opens setup and signs you in to Condense through your browser. Set
 
 From your project directory, launch the agent you already use. Pass it the same flags and arguments as usual.
 
-| Claude Code | Codex | OpenCode |
-| --- | --- | --- |
-| `dense claude` | `dense codex` | `dense opencode` |
+| Claude Code | Codex | OpenCode | Kimchi |
+| --- | --- | --- | --- |
+| `dense claude` | `dense codex` | `dense opencode` | `dense kimchi` |
 
 Try a task you can verify. For example, open a project with a failing test and ask the agent to find the cause, fix it, and rerun the test. Once it finishes, type `/dense:info` inside the agent to see the input tokens and model cost before and after compression.
 
 Run `dense info` from a separate terminal for lifetime totals. On a Claude subscription, `dense usage` also shows how much of your plan Anthropic says you’ve used and estimates what the same work would have used without compression. [How the estimate works](https://condense.chat/blog/dense-usage/).
+
+<details><summary>Which Kimchi providers are routed</summary>
+
+`dense kimchi` routes any OpenAI- or Anthropic-compatible provider Kimchi has, for that one process. That includes the Kimchi gateway (`auto` too) and providers you added to `~/.config/kimchi/harness/models.json`. Your models, keys and default model stay Kimchi's own, and Kimchi's config files are never changed.
+
+- **Not routed:** native Gemini and Vertex, AWS Bedrock, the ChatGPT subscription rows, and local or `http` endpoints. They keep working, without compression.
+- **Subcommands** such as `dense kimchi update` run as usual, without routing. Start a session with a flag, for example `dense kimchi -p "…"`, rather than a bare prompt as the first word.
+
+Inside Kimchi, type `/dense-info` to see this session's savings.
+
+</details>
 
 ## Use your usual launch command
 

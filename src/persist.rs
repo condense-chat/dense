@@ -34,6 +34,11 @@ const TOOLS: &[ToolSpec] = &[
         available: true,
         install_hint: "https://github.com/openai/codex",
     },
+    ToolSpec {
+        name: "kimchi",
+        available: true,
+        install_hint: "https://github.com/getkimchi/kimchi",
+    },
 ];
 /// The Claude Code extension spawns `<wrapper> <its bundled claude> <args…>`;
 /// pointed at dense, that runs as the routed engine (`desktop::engine`).
@@ -155,6 +160,14 @@ pub fn may_modify_path(cfg: &Config) -> bool {
         // was set up with `--no-modify-path`.
         None => rec.tools.is_empty() || env_file::is_wired(cfg),
     }
+}
+
+/// Where to get `name`, for a tool dense knows.
+pub fn install_hint(name: &str) -> Option<&'static str> {
+    TOOLS
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.install_hint)
 }
 
 pub fn load_record(cfg: &Config) -> Record {
@@ -486,8 +499,10 @@ fn select(targets: &[String]) -> Result<Vec<&'static ToolSpec>> {
         match TOOLS.iter().find(|s| s.name == t) {
             Some(s) => out.push(s),
             None => {
+                let known: Vec<&str> = TOOLS.iter().map(|s| s.name).collect();
                 return Err(Error::Tool(format!(
-                    "unknown tool `{t}` (known: claude, opencode, codex)"
+                    "unknown tool `{t}` (known: {})",
+                    known.join(", ")
                 )));
             }
         }
@@ -826,6 +841,32 @@ mod tests {
                 .is_some()
         );
         assert!(with_wrapper("{}", repair).unwrap().is_some());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn kimchi_persists_as_a_shim_that_runs_dense_kimchi() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = Config::for_test(root.path(), "http://127.0.0.1:9");
+        let report = install_shims(&cfg, &["kimchi".to_string()]).unwrap();
+        assert_eq!(report.persisted.len(), 1);
+        let body = std::fs::read_to_string(shim_path(&cfg, "kimchi")).unwrap();
+        assert!(body.starts_with("#!/bin/sh\nexec "));
+        assert!(body.ends_with(" kimchi \"$@\"\n"));
+        assert!(load_record(&cfg).tools.contains_key("kimchi"));
+    }
+
+    #[test]
+    fn unknown_tools_are_named_against_every_known_one() {
+        let Err(e) = select(&["kimchee".to_string()]) else {
+            panic!("kimchee is not a tool");
+        };
+        assert!(e.to_string().contains("claude, opencode, codex, kimchi"));
+        assert_eq!(
+            install_hint("kimchi"),
+            Some("https://github.com/getkimchi/kimchi")
+        );
+        assert_eq!(install_hint("nope"), None);
     }
 
     #[cfg(not(windows))]

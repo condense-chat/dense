@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use crate::Result;
 use crate::config::Config;
 use crate::error::{Context, Error};
+use crate::{Result, persist};
 
 pub fn resolve_real(cfg: &Config, name: &str) -> Result<PathBuf> {
     let shim = cfg.shim_dir();
@@ -14,8 +14,11 @@ pub fn resolve_real(cfg: &Config, name: &str) -> Result<PathBuf> {
         .ctx("rebuilding PATH without the shim dir")?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     which::which_in(name, Some(without_shims), cwd).map_err(|_| {
+        let see = persist::install_hint(name)
+            .map(|hint| format!(" — see {hint}"))
+            .unwrap_or_default();
         Error::Tool(format!(
-            "`{name}` was not found on PATH.\nInstall it and re-run — see https://docs.claude.com/en/docs/claude-code"
+            "`{name}` was not found on PATH.\nInstall it and re-run{see}"
         ))
     })
 }

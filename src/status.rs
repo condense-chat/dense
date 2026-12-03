@@ -30,6 +30,7 @@ pub fn run(cfg: &Config, details: bool) {
         ("claude", "Claude Code"),
         ("codex", "Codex"),
         ("opencode", "OpenCode"),
+        ("kimchi", "Kimchi"),
     ] {
         let configured = record.tools.contains_key(name) && persist::shim_path(cfg, name).is_file();
         let value = if paused {

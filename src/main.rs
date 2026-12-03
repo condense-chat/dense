@@ -26,7 +26,7 @@ pub(crate) use error::Result;
 
 use std::process::ExitCode;
 
-use clap::{CommandFactory, FromArgMatches};
+use clap::CommandFactory;
 use tracing_subscriber::EnvFilter;
 
 use api::auth;
@@ -64,14 +64,12 @@ async fn run() -> Result<()> {
     if let Some((real, args)) = desktop::engine::launch_target() {
         return desktop::engine::run(&real, &args).await;
     }
-    let matches = Cli::command()
-        .color(if ui::color_enabled(false) || ui::color_enabled(true) {
-            clap::ColorChoice::Auto
-        } else {
-            clap::ColorChoice::Never
-        })
-        .get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let command = Cli::command().color(if ui::color_enabled(false) || ui::color_enabled(true) {
+        clap::ColorChoice::Auto
+    } else {
+        clap::ColorChoice::Never
+    });
+    let cli = cli::parse(command, std::env::args_os().collect()).unwrap_or_else(|e| e.exit());
     if let Command::Statusline { line } = &cli.command {
         harness::claude::statusline(line);
         return Ok(());
@@ -111,6 +109,7 @@ async fn run() -> Result<()> {
             persist::unwire_codex_app(&cfg);
         }),
         Command::Claude { args } => harness::claude::run(&cfg, &args).await,
+        Command::Kimchi { args } => harness::kimchi::run(&cfg, &args).await,
         Command::Opencode { args } => harness::opencode::run(&cfg, &args).await,
         Command::Persist {
             targets,

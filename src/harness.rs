@@ -7,6 +7,7 @@
 pub mod claude;
 pub mod codex;
 pub mod commands;
+pub mod kimchi;
 pub mod opencode;
 
 use std::ffi::OsString;

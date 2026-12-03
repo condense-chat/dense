@@ -1,8 +1,11 @@
 //! Command-line surface.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+
+const PASSTHROUGH: [&str; 4] = ["claude", "codex", "kimchi", "opencode"];
 
 #[derive(Parser)]
 #[command(
@@ -78,6 +81,16 @@ pub enum Command {
         /// Defaults to $CONDENSE_SESSION_ID, which `dense <tool>` sets for its child.
         #[arg(value_name = "SESSION_ID")]
         session: Option<String>,
+    },
+    /// Run Kimchi through Condense. All arguments pass through.
+    #[command(disable_help_flag = true)]
+    Kimchi {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<String>,
     },
     /// Log in to Condense on this computer.
     Login,
@@ -194,6 +207,35 @@ pub enum SelfCommand {
     Update,
 }
 
+impl Command {
+    fn set_passthrough_args(&mut self, tail: Vec<String>) {
+        if let Self::Claude { args }
+        | Self::Codex { args }
+        | Self::Kimchi { args }
+        | Self::Opencode { args } = self
+        {
+            *args = tail;
+        }
+    }
+}
+
+/// Parses argv, but hands everything after a passthrough tool to that tool
+/// verbatim so its own flags (`kimchi -e ext.ts -v`) never hit dense's globals.
+pub fn parse(command: clap::Command, argv: Vec<OsString>) -> Result<Cli, clap::Error> {
+    let (head, tail) = split_passthrough(argv);
+    let mut cli = Cli::from_arg_matches(&command.try_get_matches_from(head)?)?;
+    if let Some(tail) = tail {
+        cli.command.set_passthrough_args(tail);
+    }
+    Ok(cli)
+}
+
+fn global_takes_value(command: &clap::Command, matches: impl Fn(&clap::Arg) -> bool) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| matches(arg) && arg.get_action().takes_values())
+}
+
 fn help_styles() -> clap::builder::Styles {
     use clap::builder::styling::AnsiColor;
     clap::builder::Styles::styled()
@@ -201,4 +243,101 @@ fn help_styles() -> clap::builder::Styles {
         .usage(AnsiColor::Cyan.on_default().bold())
         .literal(AnsiColor::Green.on_default())
         .placeholder(AnsiColor::Cyan.on_default())
+}
+
+fn split_passthrough(argv: Vec<OsString>) -> (Vec<OsString>, Option<Vec<String>>) {
+    let command = Cli::command();
+    let mut i = 1;
+    while let Some(token) = argv.get(i).and_then(|t| t.to_str()) {
+        if token == "--" {
+            break;
+        }
+        if let Some(long) = token.strip_prefix("--") {
+            if !long.contains('=') && global_takes_value(&command, |a| a.get_long() == Some(long)) {
+                i += 1;
+            }
+        } else if let Some(shorts) = token.strip_prefix('-').filter(|s| !s.is_empty()) {
+            for (at, c) in shorts.char_indices() {
+                if global_takes_value(&command, |a| a.get_short() == Some(c)) {
+                    if at + c.len_utf8() == shorts.len() {
+                        i += 1;
+                    }
+                    break;
+                }
+            }
+        } else {
+            if PASSTHROUGH.contains(&token) {
+                let tail = argv
+                    .get(i + 1..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|t| t.clone().into_string())
+                    .collect::<Result<Vec<_>, _>>();
+                if let Ok(tail) = tail {
+                    let mut head = argv;
+                    head.truncate(i + 1);
+                    return (head, Some(tail));
+                }
+            }
+            break;
+        }
+        i += 1;
+    }
+    (argv, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_args(argv: &[&str]) -> Cli {
+        parse(Cli::command(), argv.iter().map(OsString::from).collect()).unwrap()
+    }
+
+    fn tool_args(cli: &Cli) -> &[String] {
+        match &cli.command {
+            Command::Claude { args }
+            | Command::Codex { args }
+            | Command::Kimchi { args }
+            | Command::Opencode { args } => args,
+            _ => panic!("not a passthrough command"),
+        }
+    }
+
+    #[test]
+    fn passthrough_flags_never_become_dense_globals() {
+        let cli = parse_args(&["dense", "kimchi", "-e", "x.ts", "-v"]);
+        assert_eq!(tool_args(&cli), ["-e", "x.ts", "-v"]);
+        assert!(cli.environment.is_none());
+        assert!(cli.url.is_none());
+        assert_eq!(cli.verbose, 0);
+
+        let cli = parse_args(&["dense", "claude", "--url", "u", "--verbose", "--env=prod"]);
+        assert_eq!(tool_args(&cli), ["--url", "u", "--verbose", "--env=prod"]);
+        assert!(cli.url.is_none());
+    }
+
+    #[test]
+    fn globals_before_the_tool_still_apply() {
+        let cli = parse_args(&["dense", "-e", "kimchi", "-v", "kimchi", "-v"]);
+        assert_eq!(cli.environment.as_deref(), Some("kimchi"));
+        assert_eq!(cli.verbose, 1);
+        assert_eq!(tool_args(&cli), ["-v"]);
+
+        let cli = parse_args(&["dense", "-ve", "dev", "--url=u", "codex", "exec"]);
+        assert_eq!(cli.environment.as_deref(), Some("dev"));
+        assert_eq!(cli.url.as_deref(), Some("u"));
+        assert_eq!(tool_args(&cli), ["exec"]);
+
+        let cli = parse_args(&["dense", "-edev", "opencode"]);
+        assert_eq!(cli.environment.as_deref(), Some("dev"));
+        assert!(tool_args(&cli).is_empty());
+    }
+
+    #[test]
+    fn non_passthrough_commands_keep_global_parsing() {
+        let cli = parse_args(&["dense", "status", "-e", "dev", "--details"]);
+        assert_eq!(cli.environment.as_deref(), Some("dev"));
+        assert!(matches!(cli.command, Command::Status { details: true }));
+    }
 }

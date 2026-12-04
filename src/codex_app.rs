@@ -65,6 +65,17 @@ pub fn provider(cfg: &Config) -> Option<Provider> {
     })
 }
 
+/// Whether the Codex app currently routes through dense's provider. Reads only.
+pub fn routed(cfg: &Config) -> bool {
+    std::fs::read_to_string(config_path(cfg))
+        .ok()
+        .and_then(|raw| raw.parse::<DocumentMut>().ok())
+        .is_some_and(|doc| {
+            doc.get("model_provider").and_then(Item::as_str) == Some(PROVIDER_ID)
+                && profile_provider(&doc).is_none()
+        })
+}
+
 /// Point the Codex app at condense. `Ok(None)` before `dense login`, else the
 /// config file, whether or not it had to change.
 pub fn wire(cfg: &Config) -> Result<Option<PathBuf>> {

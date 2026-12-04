@@ -2,6 +2,7 @@ mod api;
 mod atomic;
 mod cli;
 mod codex_app;
+mod codex_titles;
 mod config;
 mod daemon;
 mod desktop;

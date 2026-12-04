@@ -3,6 +3,17 @@
 All notable changes to dense. Format follows Conventional Commits; versions
 are computed by git-cliff.
 
+## [0.16.0] - 2026-12-04
+
+### Documentation
+- Describe dense kimchi
+
+### Features
+- Route Kimchi through Condense with dense kimchi
+
+### Miscellaneous
+- Bump yanked pin-project-lite to 0.2.19
+
 ## [0.15.3] - 2026-12-02
 
 ### Bug Fixes

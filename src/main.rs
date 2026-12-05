@@ -13,6 +13,7 @@ mod harness;
 mod hosts;
 mod info;
 mod migrate;
+mod notify;
 mod persist;
 mod profile;
 mod selfupdate;
@@ -111,6 +112,8 @@ async fn run() -> Result<()> {
         Command::Claude { args } => harness::claude::run(&cfg, &args).await,
         Command::Kimchi { args } => harness::kimchi::run(&cfg, &args).await,
         Command::Opencode { args } => harness::opencode::run(&cfg, &args).await,
+        Command::Notifications { action } => notify::run(&cfg, &action).await,
+        Command::NotifyPost { title, body } => notify::post(&title, &body),
         Command::Persist {
             targets,
             no_modify_path,

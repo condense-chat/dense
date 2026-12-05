@@ -107,6 +107,17 @@ impl Savings {
     }
 }
 
+/// This week's savings line for `kind`, as the launch banner shows it; None
+/// without data or past `timeout`.
+pub(crate) async fn savings_line(api: &Api, kind: &str, timeout: Duration) -> Option<String> {
+    let path = format!("/v1/me/analytics/value{}", week_query(SystemTime::now()));
+    let value = tokio::time::timeout(timeout, api.get_json::<Value>(&path))
+        .await
+        .ok()?
+        .ok()?;
+    Savings::of(&value, kind).map(|s| s.line())
+}
+
 /// Append the `/v1` API segment to a dialect base, tolerating a trailing slash.
 pub(crate) fn with_v1(base: &str) -> String {
     format!("{}/v1", base.trim_end_matches('/'))
@@ -181,6 +192,7 @@ pub async fn launch_engine<T: Tool>(
 
     let stops = stop_signals();
     let mut child = cmd.spawn().ctx(format!("launching {}", bin.display()))?;
+    let notice = crate::notify::Notice::start(cfg, creds, tool.kind(), tool.label());
     let routed = routed_span(cfg, tool.kind(), pin, child.id());
     crate::desktop::engine::log(
         cfg,
@@ -196,6 +208,7 @@ pub async fn launch_engine<T: Tool>(
         g.close().await;
     }
     let _ = tokio::time::timeout(SESSION_END_TIMEOUT, session.end(&api)).await;
+    notice.finish().await;
     std::process::exit(status.map(|s| exit_code(&s)).unwrap_or(1))
 }
 
@@ -298,16 +311,10 @@ async fn announce<T: Tool>(api: &Api, cfg: &Config, tool: &T, cmd: &mut tokio::p
         "Usage: {}",
         hosts::sibling(&cfg.api_host, "helm", scheme)
     ));
-    let path = format!("/v1/me/analytics/value{}", week_query(SystemTime::now()));
-    let (value, latest) = tokio::join!(
-        tokio::time::timeout(BANNER_TIMEOUT, api.get_json::<Value>(&path)),
+    let (line, latest) = tokio::join!(
+        savings_line(api, tool.kind(), BANNER_TIMEOUT),
         tokio::time::timeout(BANNER_TIMEOUT, selfupdate::newer(cfg)),
     );
-    let line = value
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|v| Savings::of(&v, tool.kind()))
-        .map(|s| s.line());
     if let Some(line) = line
         && !tool.footer(cfg, cmd, &ui::bold(&ui::green(&line)))
     {

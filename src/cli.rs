@@ -97,6 +97,16 @@ pub enum Command {
     /// Log out of Condense on this computer.
     Logout,
 
+    /// Turn the savings notification shown when a desktop app starts on or off.
+    Notifications {
+        #[arg(value_name = "ACTION", default_value = "status", value_parser = ["on", "off", "status", "test"])]
+        action: String,
+    },
+
+    /// Post one notification; run inside Condense's notifier app.
+    #[command(hide = true)]
+    NotifyPost { title: String, body: String },
+
     /// Run OpenCode through Condense. All arguments pass through.
     #[command(disable_help_flag = true)]
     Opencode {

@@ -27,6 +27,7 @@ pub enum AuthMode {
 }
 
 /// Stored credentials for the active api host.
+#[derive(Clone)]
 pub struct Creds {
     pub token: Option<String>,
     pub user_id: Option<String>,

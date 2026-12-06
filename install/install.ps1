@@ -21,7 +21,7 @@ function Write-Arrow($msg) {
 }
 
 Write-Host "Welcome to condense.chat" -ForegroundColor Cyan
-Write-Host "Claude Code through the condense proxy - install once, no key swap." -ForegroundColor DarkGray
+Write-Host "Your coding agent through the condense proxy - install once, no key swap." -ForegroundColor DarkGray
 Write-Host ""
 
 $binDir = Join-Path $env:LOCALAPPDATA "dense\bin"

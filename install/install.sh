@@ -26,7 +26,7 @@ fi
 arrow="${GREEN}>>>${R}"
 
 printf '%s\n\n' "${CYAN}Welcome to condense.chat${R}" >&2
-printf '%s\n'   "${DIM}Claude Code through the condense proxy — install once, no key swap.${R}" >&2
+printf '%s\n'   "${DIM}Your coding agent through the condense proxy — install once, no key swap.${R}" >&2
 printf '\n' >&2
 
 case "$(uname -s)" in

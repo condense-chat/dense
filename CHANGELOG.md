@@ -3,6 +3,11 @@
 All notable changes to dense. Format follows Conventional Commits; versions
 are computed by git-cliff.
 
+## [0.16.1] - 2026-12-06
+
+### Bug Fixes
+- Banner no longer names Claude Code
+
 ## [0.16.0] - 2026-12-04
 
 ### Documentation

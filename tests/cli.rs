@@ -448,11 +448,70 @@ fn a_fresh_setup_routes_the_desktop_apps_by_default() {
         out.contains("The Codex app is set up to use Condense"),
         "{out}"
     );
-    assert!(out.contains("dense unpersist codex"), "{out}");
+    assert!(out.contains("dense codex-desktop uninstall"), "{out}");
     assert!(!out.contains("not on PATH yet"), "{out}");
     assert!(config().contains("model_provider = \"condense_app\""));
 
-    run(&["unpersist", "codex"]);
+    let status = run(&["codex-desktop", "status"]);
+    assert!(status.contains("Connected to Condense"), "{status}");
+    run(&["codex-desktop", "uninstall"]);
     assert_eq!(config(), "model = \"m\"\n");
+    let status = run(&["codex-desktop", "status"]);
+    assert!(status.contains("Not connected"), "{status}");
     run(&["claude-desktop", "uninstall"]);
+}
+
+/// `dense codex-desktop install` routes the app on its own, `persist codex`
+/// leaves it alone, and uninstall puts the settings back byte for byte.
+#[cfg(unix)]
+#[test]
+fn codex_desktop_install_and_uninstall_round_trip() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    let profile = h.join(".config/dense/127.0.0.1-9");
+    std::fs::create_dir_all(&profile).expect("profile");
+    std::fs::write(profile.join("token"), "dk_test").expect("token");
+    std::fs::create_dir_all(h.join(".codex")).expect("codex home");
+    let original = "# mine\nmodel = \"m\"\n";
+    std::fs::write(h.join(".codex/config.toml"), original).expect("codex config");
+    let run = |args: &[&str]| {
+        let out = dense()
+            .args(args)
+            .env_clear()
+            .env("HOME", h)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TERM", "dumb")
+            .env("CONDENSE_URL", "http://127.0.0.1:9")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{args:?} failed: {text}");
+        text
+    };
+    let config = || std::fs::read_to_string(h.join(".codex/config.toml")).expect("config");
+
+    let out = run(&["codex-desktop", "install"]);
+    assert!(out.contains("Codex app connected to Condense"), "{out}");
+    assert!(out.contains("dense codex-desktop uninstall"), "{out}");
+    assert!(config().contains("model_provider = \"condense_app\""));
+
+    run(&["unpersist", "codex"]);
+    assert!(config().contains("model_provider = \"condense_app\""));
+
+    let out = run(&["codex-desktop", "uninstall"]);
+    assert!(
+        out.contains("Condense disconnected from the Codex app"),
+        "{out}"
+    );
+    assert_eq!(config(), original);
+    let out = run(&["codex-desktop", "uninstall"]);
+    assert!(out.contains("Already disconnected"), "{out}");
+
+    run(&["persist", "codex"]);
+    assert_eq!(config(), original);
 }

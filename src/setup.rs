@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::api::auth;
 use crate::config::Config;
-use crate::{Result, codex_app, daemon, desktop, env_file, persist, tool, ui};
+use crate::{Result, codex_app, codex_desktop, daemon, desktop, env_file, persist, tool, ui};
 
 pub async fn run(cfg: &Config) -> Result<()> {
     let interactive = ui::interactive();
@@ -68,19 +68,52 @@ fn ask_desktop(interactive: bool) -> Option<bool> {
     )
 }
 
-/// Ask about the Codex app when it or the `codex` CLI is here; `Some(None)`
-/// when there is nothing to ask about.
+/// Ask about the Codex app when it is here; `Some(None)` when there is nothing
+/// to ask about.
 fn ask_codex_app(cfg: &Config, interactive: bool) -> Option<Option<bool>> {
-    if !codex_app::detected(cfg) && tool::resolve_real(cfg, "codex").is_err() {
+    if !codex_app::detected(cfg) {
         return Some(None);
     }
     ask(
         interactive,
         "Route the Codex app through condense?",
-        "Points the Codex app's settings (~/.codex/config.toml) at condense; it keeps its own sign-in. Undo with `dense unpersist codex`.",
+        "Points the Codex app's settings (~/.codex/config.toml) at condense; it keeps its own sign-in. Undo with `dense codex-desktop uninstall`.",
         true,
     )
     .map(Some)
+}
+
+/// Route the Codex app as `dense codex-desktop install` does, and say so.
+fn report_codex_app(cfg: &Config) {
+    match codex_desktop::connect(cfg) {
+        Ok(codex_desktop::Installed::Routed) => {
+            ui::note("The Codex app is set up to use Condense");
+            ui::detail(format!(
+                "Settings: {}",
+                codex_app::config_path(cfg).display()
+            ));
+        }
+        Ok(codex_desktop::Installed::NeedsLogin) => {
+            ui::note("The Codex app is saved; it routes once you log in");
+        }
+        Ok(codex_desktop::Installed::Paused) => {
+            ui::note("The Codex app is saved; routing is paused by your organization");
+        }
+        Ok(codex_desktop::Installed::Failed(warnings)) => {
+            for warning in warnings {
+                ui::warning(warning);
+            }
+            return;
+        }
+        Err(e) => {
+            ui::warning(e.to_string());
+            return;
+        }
+    }
+    ui::detail(format!(
+        "Takes effect when the Codex app restarts. Undo with `{}`",
+        ui::cyan("dense codex-desktop uninstall")
+    ));
 }
 
 fn cancelled(interactive: bool) -> Result<()> {
@@ -211,17 +244,16 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
     if let env_file::PathWiring::Manual(notes) = &wiring {
         ui::warning(notes.join("\n"));
     }
-    // A Yes rides on the `codex` record (that is what keeps the app routed);
-    // a No is remembered so the record covers only the CLI.
-    let mut tools = picked.clone();
-    if route_codex_app == Some(true) && !tools.iter().any(|t| t == "codex") {
-        tools.push("codex".to_string());
+    // The app is its own choice, recorded before any shim so the daemon obeys
+    // it; `codex` among the tools covers only the CLI.
+    match route_codex_app {
+        Some(want) => persist::set_codex_app_choice(cfg, want)?,
+        None if picked.iter().any(|t| t == "codex") => persist::settle_codex_app_choice(cfg)?,
+        None => {}
     }
-    persist::set_codex_app_choice(cfg, route_codex_app.filter(|want| !want))?;
-    if !tools.is_empty() {
-        let mut report = persist::install_shims(cfg, &tools)?;
+    if !picked.is_empty() {
+        let mut report = persist::install_shims(cfg, &picked)?;
         persist::wire_claude(cfg, &mut report)?;
-        persist::report_codex_app(&report);
         for settings in &report.editors {
             ui::note("Claude Code in your editor is set up to use Condense");
             ui::detail(format!("Settings: {}", settings.display()));
@@ -240,9 +272,15 @@ fn wizard(cfg: &Config, interactive: bool) -> Result<()> {
     for warning in path_warnings(cfg, &picked, &wiring) {
         ui::warning(warning);
     }
-    if route_codex_app == Some(false) {
-        persist::apply_codex_app_no(cfg);
-        ui::note("The Codex app is left as is");
+    match route_codex_app {
+        Some(true) => report_codex_app(cfg),
+        Some(false) => {
+            if let Err(e) = codex_desktop::disconnect(cfg) {
+                ui::warning(format!("Could not update the Codex app's settings: {e}"));
+            }
+            ui::note("The Codex app is left as is");
+        }
+        None => {}
     }
     if route_desktop {
         match desktop::route(cfg, None, true) {

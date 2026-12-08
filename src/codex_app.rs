@@ -1,10 +1,11 @@
 //! Route the Codex app through condense. The Codex desktop app (inside the
 //! ChatGPT app on macOS and Windows) and the Codex IDE extension both run a
 //! bundled `codex app-server`, which never sees a dense shim but reads
-//! `~/.codex/config.toml`. So `persist codex` adds a dense-owned model provider
-//! there and selects it; `unpersist` removes both again. The provider keeps
-//! `requires_openai_auth`, so the app still signs in its own way (ChatGPT login
-//! or API key) and condense forwards that upstream, as for `dense codex`.
+//! `~/.codex/config.toml`. So `codex-desktop install` adds a dense-owned model
+//! provider there and selects it; `codex-desktop uninstall` removes both
+//! again. The provider keeps `requires_openai_auth`, so the app still signs in
+//! its own way (ChatGPT login or API key) and condense forwards that upstream,
+//! as for `dense codex`.
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +75,33 @@ pub fn wire(cfg: &Config) -> Result<Option<PathBuf>> {
     let path = config_path(cfg);
     update(&path, Wire::Set(&provider))?;
     Ok(Some(path))
+}
+
+/// Why routing can't be set in the config as it stands, if it can't: the user
+/// picked a provider of their own, or the file is not valid TOML.
+pub fn problem(cfg: &Config) -> Option<String> {
+    let raw = std::fs::read_to_string(config_path(cfg)).ok()?;
+    let probe = Provider {
+        base_url: String::new(),
+        headers: Vec::new(),
+        websocket: false,
+    };
+    edit(&raw, Wire::Set(&probe)).err().map(|e| e.to_string())
+}
+
+/// Whether the config selects dense's provider right now.
+pub fn routed(cfg: &Config) -> bool {
+    let Ok(raw) = std::fs::read_to_string(config_path(cfg)) else {
+        return false;
+    };
+    let Ok(doc) = raw.parse::<DocumentMut>() else {
+        return false;
+    };
+    doc.get("model_provider").and_then(Item::as_str) == Some(PROVIDER_ID)
+        && doc
+            .get("model_providers")
+            .and_then(|p| p.get(PROVIDER_ID))
+            .is_some()
 }
 
 /// Take dense's provider back out. Whether the file changed.
@@ -321,11 +349,28 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
 
+        assert!(routed(&cfg));
         assert!(unwire(&cfg).unwrap());
+        assert!(!routed(&cfg));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "model = \"gpt-5\"\n"
         );
+    }
+
+    #[test]
+    fn problem_names_a_provider_the_user_picked() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = logged_in(root.path());
+        assert_eq!(problem(&cfg), None);
+        let path = config_path(&cfg);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "model_provider = \"azure\"\n").unwrap();
+        assert!(problem(&cfg).unwrap().contains("azure"));
+        assert!(!routed(&cfg));
+        std::fs::write(&path, "").unwrap();
+        wire(&cfg).unwrap();
+        assert_eq!(problem(&cfg), None);
     }
 
     #[cfg(unix)]

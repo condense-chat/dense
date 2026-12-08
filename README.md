@@ -24,7 +24,7 @@ curl -fsSL https://cli.condense.chat/unix | sh
 irm https://cli.condense.chat/nt | iex
 ```
 
-The installer opens setup and signs you in to Condense through your browser. Setup preselects the agents it finds and also routes the Claude desktop app (its local Code sessions) and the Codex app; without a terminal it takes these defaults. **For a one-session trial, press Space to uncheck each selected agent, then Enter, and answer No for Claude Desktop and the Codex app.** Undo later with `dense unpersist codex` (the Codex CLI and app) or `dense claude-desktop uninstall`. [View the install scripts](https://github.com/condense-chat/dense/tree/main/install).
+The installer opens setup and signs you in to Condense through your browser. Setup preselects the agents it finds and also routes the Claude desktop app (its local Code sessions) and the Codex app; without a terminal it takes these defaults. **For a one-session trial, press Space to uncheck each selected agent, then Enter, and answer No for Claude Desktop and the Codex app.** Undo later with `dense codex-desktop uninstall` (the Codex app), `dense unpersist codex` (the Codex CLI) or `dense claude-desktop uninstall`. [View the install scripts](https://github.com/condense-chat/dense/tree/main/install).
 
 ## Try one session
 
@@ -88,8 +88,9 @@ Run `dense status` to check your login and `dense doctor` to check the installat
 | --- | --- |
 | `dense login / dense logout` | Sign this machine in or out. |
 | `dense setup` | Change which agents and desktop apps use Condense. |
-| `dense unpersist <tool>` | Stop routing a tool automatically; `codex` also covers the Codex app. |
+| `dense unpersist <tool>` | Stop routing a tool's CLI automatically. |
 | `dense claude-desktop uninstall` | Stop routing Claude Desktop and restore its engines. |
+| `dense codex-desktop install / status / uninstall` | Route the Codex app (ChatGPT desktop and the IDE extension), check it, or restore its settings. |
 | `dense info [SESSION]` | See savings and account settings, or inspect a session. Includes token split charts. Add `--details` for exact counts and IDs; `--bar`, `--matrix`, and `--json` are also available. |
 | `dense usage claude` | Check Claude limits and estimated gain. Use --json for usage data or --attributed-only to exclude untagged requests. |
 | `dense status` | See your login, tool setup, and background service. Add `--details` for server and diagnostic information. |

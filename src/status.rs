@@ -1,6 +1,6 @@
 use crate::api::auth;
 use crate::config::Config;
-use crate::{daemon, desktop, persist, ui};
+use crate::{codex_app, daemon, desktop, persist, ui};
 
 pub fn run(cfg: &Config, details: bool) {
     let logged_in = auth::load_creds(cfg).is_authenticated();
@@ -56,6 +56,24 @@ pub fn run(cfg: &Config, details: bool) {
             _ => "Not connected",
         },
     );
+    if codex_app::detected(cfg) {
+        ui::field(
+            "Codex app",
+            match (
+                record.codex_app_wanted(),
+                codex_app::routed(cfg),
+                paused,
+                logged_in,
+            ) {
+                (true, _, true, _) => "Paused by your organization",
+                (true, true, _, _) => "Configured",
+                (true, false, _, false) => "Setup saved; log in to use it",
+                (true, false, _, true) => "Setup needs attention: see `dense codex-desktop status`",
+                (false, true, _, _) => "Connected, but not set to stay connected",
+                (false, false, _, _) => "Not connected",
+            },
+        );
+    }
     if desktop_configured {
         ui::field(
             "Desktop scope",

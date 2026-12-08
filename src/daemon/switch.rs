@@ -45,18 +45,24 @@ pub fn apply(
             .filter(|t| !present.contains(t))
             .cloned()
             .collect();
-        if missing.is_empty() {
+        let shimmed = if missing.is_empty() {
             false
         } else {
             env_file::ensure_env(cfg, modify_path)?;
             persist::install_shims(cfg, &missing)?;
             true
-        }
-    } else if present.is_empty() {
-        false
+        };
+        persist::repair_codex_app(cfg) || shimmed
     } else {
-        persist::remove_shims(cfg, &present)?;
-        true
+        // The app can be routed without a `codex` shim (`dense codex-desktop`).
+        let unrouted = codex_app::routed(cfg) && {
+            persist::unwire_codex_app(cfg);
+            true
+        };
+        if !present.is_empty() {
+            persist::remove_shims(cfg, &present)?;
+        }
+        unrouted || !present.is_empty()
     };
     Ok(Outcome {
         changed,
@@ -79,9 +85,10 @@ pub fn installed(cfg: &Config) -> Vec<String> {
         .collect()
 }
 
-/// The mode the machine is actually in, from the shims on disk.
+/// The mode the machine is actually in, from the shims and the Codex app's
+/// settings on disk.
 pub fn observe(cfg: &Config) -> Mode {
-    if shimmed(cfg).is_empty() {
+    if shimmed(cfg).is_empty() && !codex_app::routed(cfg) {
         Mode::Transparent
     } else {
         Mode::Condensing
@@ -208,6 +215,32 @@ mod tests {
 
         assert!(apply(&cfg, false, &[], false).unwrap().changed);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    }
+
+    #[test]
+    fn the_switch_takes_an_app_only_route_down_and_back_up() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = cfg(root.path());
+        std::fs::create_dir_all(cfg.token_file().parent().unwrap()).unwrap();
+        std::fs::write(cfg.token_file(), "tok\n").unwrap();
+        let config = codex_app::config_path(&cfg);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let original = "model = \"gpt-5\"\n";
+        std::fs::write(&config, original).unwrap();
+        persist::set_codex_app_choice(&cfg, true).unwrap();
+        codex_app::wire(&cfg).unwrap();
+        assert_eq!(observe(&cfg), Mode::Condensing);
+
+        let off = apply(&cfg, false, &[], false).unwrap();
+        assert!(off.changed);
+        assert_eq!(off.mode, Mode::Transparent);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+        assert!(persist::load_record(&cfg).codex_app_wanted());
+
+        let on = apply(&cfg, true, &[], false).unwrap();
+        assert!(on.changed);
+        assert!(codex_app::routed(&cfg));
+        assert!(!persist::shim_path(&cfg, "codex").exists());
     }
 
     #[test]

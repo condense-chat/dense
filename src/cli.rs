@@ -12,7 +12,7 @@ const PASSTHROUGH: [&str; 4] = ["claude", "codex", "kimchi", "opencode"];
     name = "dense",
     version,
     about = "Use your coding tools through Condense",
-    after_help = "Start here:\n  dense setup                   Set up login, your tools and desktop apps\n  dense claude                  Try one Claude Code session\n  dense claude-desktop install   Connect Claude Desktop\n  dense status                  See what's configured\n\nLearn more: dense <command> --help",
+    after_help = "Start here:\n  dense setup                   Set up login, your tools and desktop apps\n  dense claude                  Try one Claude Code session\n  dense claude-desktop install   Connect Claude Desktop\n  dense codex-desktop install    Connect the Codex app\n  dense status                  See what's configured\n\nLearn more: dense <command> --help",
     styles = help_styles()
 )]
 pub struct Cli {
@@ -59,6 +59,10 @@ pub enum Command {
         )]
         args: Vec<String>,
     },
+    /// Set up or check Condense for the Codex app (ChatGPT desktop and the
+    /// IDE extension).
+    #[command(subcommand)]
+    CodexDesktop(CodexDesktopCommand),
     /// Background service: runs dense's jobs on this machine.
     #[command(subcommand, hide = true)]
     Daemon(DaemonCommand),
@@ -174,6 +178,16 @@ pub enum DaemonCommand {
         once: bool,
     },
     /// Remove the autostart entry.
+    Uninstall,
+}
+
+#[derive(Subcommand)]
+pub enum CodexDesktopCommand {
+    /// Point the Codex app's settings (~/.codex/config.toml) at Condense.
+    Install,
+    /// See whether the Codex app uses Condense.
+    Status,
+    /// Disconnect Condense and restore the Codex app's settings.
     Uninstall,
 }
 

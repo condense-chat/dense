@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::api::auth;
 use crate::config::Config;
-use crate::{Result, daemon, desktop, persist, tool, ui};
+use crate::{Result, codex_app, daemon, desktop, persist, tool, ui};
 
 pub async fn run(cfg: &Config) -> Result<()> {
     ui::title("Installation check");
@@ -58,6 +58,19 @@ pub async fn run(cfg: &Config) -> Result<()> {
             } else {
                 format!("HTTP {status}")
             },
+        );
+    }
+
+    if persist::load_record(cfg).codex_app_wanted()
+        && codex_app::detected(cfg)
+        && !codex_app::routed(cfg)
+        && !daemon::managed::switched_off(cfg)
+        && auth::load_creds(cfg).is_authenticated()
+    {
+        warn(
+            "Codex app not routed",
+            &codex_app::problem(cfg)
+                .unwrap_or_else(|| "run `dense codex-desktop install`".to_string()),
         );
     }
 

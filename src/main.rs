@@ -2,6 +2,7 @@ mod api;
 mod atomic;
 mod cli;
 mod codex_app;
+mod codex_desktop;
 mod config;
 mod daemon;
 mod desktop;
@@ -30,7 +31,7 @@ use clap::CommandFactory;
 use tracing_subscriber::EnvFilter;
 
 use api::auth;
-use cli::{Cli, Command, DaemonCommand, DesktopCommand, SelfCommand};
+use cli::{Cli, CodexDesktopCommand, Command, DaemonCommand, DesktopCommand, SelfCommand};
 use config::Config;
 
 fn init_tracing(verbose: u8) {
@@ -135,6 +136,11 @@ async fn run() -> Result<()> {
                 daemon::managed::refuse_if_managed(&cfg, "dense claude-desktop uninstall")
                     .and_then(|()| desktop::uninstall(&cfg, data_dir))
             }
+        },
+        Command::CodexDesktop(command) => match command {
+            CodexDesktopCommand::Install => codex_desktop::install(&cfg),
+            CodexDesktopCommand::Status => codex_desktop::status(&cfg),
+            CodexDesktopCommand::Uninstall => codex_desktop::uninstall(&cfg),
         },
         Command::Doctor => doctor::run(&cfg).await,
         Command::Setup => setup::run(&cfg).await,

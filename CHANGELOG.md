@@ -3,6 +3,14 @@
 All notable changes to dense. Format follows Conventional Commits; versions
 are computed by git-cliff.
 
+## [0.16.2] - 2026-12-08
+
+### Bug Fixes
+- Banner no longer names Claude Code- Bump serde_json to 1.0.157 for RUSTSEC-2026-0649
+
+### Features
+- Add `dense codex-desktop install|status|uninstall`
+
 ## [0.16.0] - 2026-12-04
 
 ### Documentation

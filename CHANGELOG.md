@@ -3,6 +3,11 @@
 All notable changes to dense. Format follows Conventional Commits; versions
 are computed by git-cliff.
 
+## [0.16.4] - 2026-12-09
+
+### Bug Fixes
+- Respect the user's auto-compact window
+
 ## [0.16.2] - 2026-12-08
 
 ### Bug Fixes

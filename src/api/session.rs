@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -14,8 +15,15 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HEARTBEAT_SECS: u64 = 30;
 
+/// Longest chat title sent, in characters.
+const MAX_TITLE_CHARS: usize = 200;
+
 /// A repo whose remote lookup found nothing (or timed out) is asked again after this.
 const REMOTE_RETRY: Duration = Duration::from_secs(300);
+
+/// Reads the tool's current chat name; called right before each heartbeat,
+/// None while the chat is unnamed.
+pub type TitleReader = Box<dyn FnMut() -> Option<String> + Send>;
 
 /// The remote for the last (cwd, branch) seen; looked up again when either
 /// changes, or after [`REMOTE_RETRY`] while it is still missing.
@@ -28,6 +36,9 @@ struct RemoteCache {
 
 pub struct Session {
     pub id: String,
+    thread_titles: crate::codex_titles::Titles,
+    title: Arc<Mutex<Option<String>>>,
+    title_reader: Arc<Mutex<Option<TitleReader>>>,
 }
 
 impl Session {
@@ -39,7 +50,24 @@ impl Session {
     pub fn new() -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
+            thread_titles: Arc::default(),
+            title: Arc::default(),
+            title_reader: Arc::default(),
         }
+    }
+
+    /// Re-read the chat name with `reader` right before every heartbeat from
+    /// now on, so a rename goes out on the next beat.
+    pub fn read_title_with(&self, reader: TitleReader) {
+        if let Ok(mut slot) = self.title_reader.lock() {
+            *slot = Some(reader);
+        }
+    }
+
+    /// Names by the tool's own thread id, for a tool that can't tell which of
+    /// its chats this session is; the server keeps only the one it has seen.
+    pub fn thread_titles(&self) -> crate::codex_titles::Titles {
+        Arc::clone(&self.thread_titles)
     }
 
     /// Spawn a background task heartbeating every [`HEARTBEAT_SECS`] until the
@@ -48,11 +76,21 @@ impl Session {
     pub fn start_heartbeat(&self, api: &Api, repo: bool) -> tokio::task::JoinHandle<()> {
         let api = api.clone();
         let id = self.id.clone();
+        let title = Arc::clone(&self.title);
+        let reader = Arc::clone(&self.title_reader);
+        let thread_titles = Arc::clone(&self.thread_titles);
         tokio::spawn(async move {
             let mut remotes = RemoteCache::default();
             loop {
                 let cwd = std::env::current_dir().unwrap_or_default();
-                let body = body_in(&cwd, &id, &mut remotes, repo).await;
+                let mut body = body_in(&cwd, &id, &mut remotes, repo).await;
+                refresh_title(&reader, &title).await;
+                if let Some(t) = title.lock().ok().and_then(|t| t.clone()) {
+                    body["title"] = t.into();
+                }
+                if let Some(names) = thread_titles.lock().ok().filter(|n| !n.is_empty()) {
+                    body["thread_titles"] = serde_json::json!(*names);
+                }
                 api.post_forget("/v1/sessions/heartbeat", &body).await;
                 tokio::time::sleep(Duration::from_secs(HEARTBEAT_SECS)).await;
             }
@@ -63,6 +101,31 @@ impl Session {
 impl Default for Session {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Run the title reader, if any, off the runtime thread (its first read may
+/// scan a long transcript) and store what it says.
+async fn refresh_title(
+    reader: &Arc<Mutex<Option<TitleReader>>>,
+    title: &Arc<Mutex<Option<String>>>,
+) {
+    let Some(mut read) = reader.lock().ok().and_then(|mut r| r.take()) else {
+        return;
+    };
+    let Ok((read, name)) = tokio::task::spawn_blocking(move || {
+        let name = read();
+        (read, name)
+    })
+    .await
+    else {
+        return;
+    };
+    if let Ok(mut slot) = reader.lock() {
+        slot.get_or_insert(read);
+    }
+    if let Ok(mut slot) = title.lock() {
+        *slot = name.as_deref().and_then(clean_title);
     }
 }
 
@@ -108,6 +171,16 @@ async fn body_in(
         body["head_sha"] = sha.into();
     }
     body
+}
+
+/// One line, no control characters, at most [`MAX_TITLE_CHARS`]; `None` when blank.
+fn clean_title(raw: &str) -> Option<String> {
+    let line = raw
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then(|| line.chars().take(MAX_TITLE_CHARS).collect())
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Option<String> {
@@ -270,6 +343,39 @@ mod tests {
         assert_eq!(p("file:///home/u/repo.git"), None);
         assert_eq!(p("C:\\src\\repo"), None);
         assert_eq!(p("./a:b"), None);
+    }
+
+    #[test]
+    fn a_title_is_one_trimmed_line_and_capped() {
+        assert_eq!(
+            clean_title("  Fix\nthe \t login\u{7}bug "),
+            Some("Fix the login bug".into())
+        );
+        assert_eq!(clean_title(" \n "), None);
+        assert_eq!(
+            clean_title(&"é".repeat(300)).map(|t| t.chars().count()),
+            Some(MAX_TITLE_CHARS)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_title_is_read_once_per_beat_and_follows_renames() {
+        let s = Session::new();
+        let names = Arc::new(Mutex::new(vec!["  ", " Second name ", "First name"]));
+        let (reads, left) = (Arc::new(Mutex::new(0)), Arc::clone(&names));
+        let counted = Arc::clone(&reads);
+        s.read_title_with(Box::new(move || {
+            *counted.lock().ok()? += 1;
+            left.lock().ok()?.pop().map(str::to_string)
+        }));
+        let now = |s: &Session| s.title.lock().ok().and_then(|t| t.clone());
+        refresh_title(&s.title_reader, &s.title).await;
+        assert_eq!(now(&s).as_deref(), Some("First name"));
+        refresh_title(&s.title_reader, &s.title).await;
+        assert_eq!(now(&s).as_deref(), Some("Second name"));
+        refresh_title(&s.title_reader, &s.title).await;
+        assert!(now(&s).is_none(), "an unnamed chat clears the title");
+        assert_eq!(reads.lock().map(|r| *r).ok(), Some(3));
     }
 
     #[tokio::test]

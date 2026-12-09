@@ -14,7 +14,11 @@ use crate::config::Config;
 use crate::harness::commands;
 use crate::harness::{self, Target, Tool};
 
+const COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
 pub struct Claude {
+    /// Pin the auto-compact window to 1M; off when the user chose one.
+    pin_compact_window: bool,
     /// Plugin dir carrying `/dense`; `None` when staging failed and the
     /// launch should proceed without the command.
     plugin_dir: Option<std::path::PathBuf>,
@@ -43,11 +47,12 @@ impl Tool for Claude {
     fn apply(&self, cmd: &mut tokio::process::Command, targets: &[Target]) {
         let target = &targets[0];
         cmd.env("ANTHROPIC_BASE_URL", &target.base_url)
-            .env("ANTHROPIC_CUSTOM_HEADERS", custom_headers(&target.headers))
-            // Pin the auto-compact window to the full 1M. Read via parseInt, so
-            // "1m" would parse to 1 — pass the literal token count. Overrides a
-            // lower settings/experiment/model-default so we don't compact early.
-            .env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000");
+            .env("ANTHROPIC_CUSTOM_HEADERS", custom_headers(&target.headers));
+        // Claude Code 2.1.337 resolves "auto" to 400K behind a custom base URL
+        // without the first-party assert. Read via parseInt: pass the count.
+        if self.pin_compact_window {
+            cmd.env(COMPACT_WINDOW, "1000000");
+        }
         // Anthropic-only knobs, both keyed on the same fact. The first-party
         // assert keeps the 1M window on (Claude Code silently drops to 200K off
         // api.anthropic.com) but also makes it prepend an
@@ -105,7 +110,11 @@ pub async fn run(cfg: &Config, args: &[String]) -> Result<()> {
     let plugin_dir = commands::claude_plugin_dir(cfg)
         .map_err(|e| crate::ui::warning(format!("Could not prepare the /dense command: {e}")))
         .ok();
-    harness::launch(cfg, Claude { plugin_dir }, args).await
+    let claude = Claude {
+        plugin_dir,
+        pin_compact_window: !compact_window_configured(cfg.home()),
+    };
+    harness::launch(cfg, claude, args).await
 }
 
 /// Desktop's engine through the Anthropic proxy; see [`harness::launch_engine`].
@@ -113,7 +122,11 @@ pub async fn run_engine(cfg: &Config, creds: &Creds, real: &Path, args: &[OsStri
     let plugin_dir = commands::claude_plugin_dir(cfg)
         .map_err(|e| crate::desktop::engine::log(cfg, &format!("plugin not staged: {e}")))
         .ok();
-    harness::launch_engine(cfg, Claude { plugin_dir }, creds, real, args).await
+    let claude = Claude {
+        plugin_dir,
+        pin_compact_window: !compact_window_configured(cfg.home()),
+    };
+    harness::launch_engine(cfg, claude, creds, real, args).await
 }
 
 /// `dense statusline`: prints the launch footer until the session's first API
@@ -163,6 +176,28 @@ fn footer_line<'a>(status: &Value, line: &'a str) -> Option<&'a str> {
 }
 
 fn has_status_line(home: &Path) -> bool {
+    claude_settings(home)
+        .iter()
+        .any(|v| !v["statusLine"].is_null())
+}
+
+/// The user chose an auto-compact window, which our env pin would override.
+/// A settings file's own `env` entry already beats ours, so it needs no check.
+fn compact_window_configured(home: &Path) -> bool {
+    std::env::var_os(COMPACT_WINDOW).is_some()
+        || claude_settings(home).iter().any(sets_compact_window)
+}
+
+/// `autoCompactWindow`, top-level or under any `modelSettings` entry.
+fn sets_compact_window(settings: &Value) -> bool {
+    let per_model = settings["modelSettings"]
+        .as_object()
+        .is_some_and(|models| models.values().any(|m| !m["autoCompactWindow"].is_null()));
+    !settings["autoCompactWindow"].is_null() || per_model
+}
+
+/// User, project and local Claude Code settings that exist and parse.
+fn claude_settings(home: &Path) -> Vec<Value> {
     let user = commands::claude_home(home, |k| std::env::var(k).ok());
     let project = Path::new(".claude");
     [
@@ -173,7 +208,7 @@ fn has_status_line(home: &Path) -> bool {
     .iter()
     .filter_map(|p| std::fs::read_to_string(p).ok())
     .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
-    .any(|v| !v["statusLine"].is_null())
+    .collect()
 }
 
 /// Newline-joined `Name: Value` for ANTHROPIC_CUSTOM_HEADERS. Preserves a
@@ -257,13 +292,7 @@ mod tests {
             token: Some("t".into()),
             user_id: Some("u".into()),
         };
-        let h = harness::condense_headers(
-            &cfg,
-            &creds,
-            Some("d"),
-            Some("s"),
-            Claude { plugin_dir: None }.kind(),
-        );
+        let h = harness::condense_headers(&cfg, &creds, Some("d"), Some("s"), claude(true).kind());
         assert!(h.contains(&("x-condense-kind".to_string(), "claude_code".to_string())));
         assert!(h.contains(&("x-condense-device-id".to_string(), "d".to_string())));
     }
@@ -293,10 +322,30 @@ mod tests {
 
     #[test]
     fn auto_compact_window_is_pinned_either_way() {
-        const KEY: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
         for t in [target(None), target(Some("https://router.example"))] {
-            assert_eq!(env_of(&t, KEY), Some("1000000".to_string()));
+            assert_eq!(env_of(&t, COMPACT_WINDOW), Some("1000000".to_string()));
         }
+    }
+
+    #[test]
+    fn auto_compact_window_is_left_to_a_user_who_chose_one() {
+        let mut cmd = tokio::process::Command::new("claude");
+        claude(false).apply(&mut cmd, &[target(None)]);
+        assert!(!cmd.as_std().get_envs().any(|(k, _)| k == COMPACT_WINDOW));
+    }
+
+    #[test]
+    fn compact_window_counts_top_level_and_per_model_settings() {
+        let set = |v: Value| sets_compact_window(&v);
+        assert!(set(serde_json::json!({"autoCompactWindow": 400000})));
+        assert!(set(serde_json::json!({"autoCompactWindow": "auto"})));
+        assert!(set(serde_json::json!({
+            "modelSettings": {"claude-sonnet-5-5": {}, "claude-opus-5-5": {"autoCompactWindow": 400000}}
+        })));
+        assert!(!set(
+            serde_json::json!({"modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}}})
+        ));
+        assert!(!set(serde_json::json!({"statusLine": {"type": "command"}})));
     }
 
     #[test]
@@ -319,7 +368,7 @@ mod tests {
 
     fn env_of(target: &Target, name: &str) -> Option<String> {
         let mut cmd = tokio::process::Command::new("claude");
-        Claude { plugin_dir: None }.apply(&mut cmd, std::slice::from_ref(target));
+        claude(true).apply(&mut cmd, std::slice::from_ref(target));
         cmd.as_std()
             .get_envs()
             .find(|(key, _)| *key == name)
@@ -328,6 +377,13 @@ mod tests {
 
     fn tool_search_env(target: &Target) -> Option<String> {
         env_of(target, "ENABLE_TOOL_SEARCH")
+    }
+
+    fn claude(pin_compact_window: bool) -> Claude {
+        Claude {
+            plugin_dir: None,
+            pin_compact_window,
+        }
     }
 }
 
@@ -359,6 +415,7 @@ mod plugin_tests {
         let mut cmd = tokio::process::Command::new("claude");
         let claude = Claude {
             plugin_dir: Some(std::path::PathBuf::from("/d/harness/claude")),
+            pin_compact_window: true,
         };
         claude.apply(
             &mut cmd,

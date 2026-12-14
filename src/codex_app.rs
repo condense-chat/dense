@@ -214,6 +214,9 @@ fn table(provider: &Provider) -> Table {
     // `dense codex`; condense identity rides in the headers.
     t.insert("requires_openai_auth", toml_edit::value(true));
     t.insert("supports_websockets", toml_edit::value(provider.websocket));
+    // Codex only offers its built-in web search tool to providers that declare
+    // this. Undocumented; the key name comes from the Codex binary.
+    t.insert("supports_standalone_web_search", toml_edit::value(true));
     t.insert("http_headers", toml_edit::value(headers));
     t
 }
@@ -282,6 +285,7 @@ mod tests {
         );
         assert_eq!(p["wire_api"].as_str(), Some("responses"));
         assert_eq!(p["requires_openai_auth"].as_bool(), Some(true));
+        assert_eq!(p["supports_standalone_web_search"].as_bool(), Some(true));
         assert_eq!(p["http_headers"]["x-condense-kind"].as_str(), Some("codex"));
         assert_eq!(set(&after).unwrap(), None);
     }
@@ -306,6 +310,24 @@ mod tests {
         moved.headers[1].1 = "new".to_string();
         let again = edit(&wired, Wire::Set(&moved)).unwrap().unwrap();
         assert!(again.contains("\"new\"") && !again.contains("\"tok\""));
+    }
+
+    #[test]
+    fn an_older_block_gains_web_search_on_the_next_wire() {
+        let old = "model_provider = \"condense_app\"\n\n\
+                   [model_providers.condense_app]\n\
+                   name = \"condense\"\n\
+                   base_url = \"https://api.condense.chat/openai/v1\"\n\
+                   wire_api = \"responses\"\n\
+                   requires_openai_auth = true\n\
+                   supports_websockets = true\n\
+                   http_headers = { x-condense-kind = \"codex\", x-condense-auth-token = \"tok\" }\n";
+        let upgraded = set(old).unwrap().unwrap();
+        let doc: toml::Table = upgraded.parse().unwrap();
+        let p = &doc["model_providers"][PROVIDER_ID];
+        assert_eq!(p["supports_standalone_web_search"].as_bool(), Some(true));
+        assert_eq!(p["supports_websockets"].as_bool(), Some(true));
+        assert_eq!(set(&upgraded).unwrap(), None);
     }
 
     #[test]

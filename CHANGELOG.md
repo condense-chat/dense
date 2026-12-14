@@ -3,6 +3,11 @@
 All notable changes to dense. Format follows Conventional Commits; versions
 are computed by git-cliff.
 
+## [0.16.5] - 2026-12-14
+
+### Features
+- Enable Codex's built-in web search on condense providers
+
 ## [0.16.4] - 2026-12-09
 
 ### Bug Fixes

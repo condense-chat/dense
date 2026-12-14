@@ -54,6 +54,9 @@ impl Tool for Codex {
                 "model_providers.{PROVIDER_ID}.supports_websockets={}",
                 self.websocket
             ),
+            // Codex only offers its built-in web search tool to providers that
+            // declare this. Undocumented; the key name comes from the Codex binary.
+            format!("model_providers.{PROVIDER_ID}.supports_standalone_web_search=true"),
         ];
         for o in overrides {
             cmd.arg("-c").arg(o);
@@ -148,6 +151,7 @@ mod tests {
         assert!(argv.contains("model_providers.condense_cli.requires_openai_auth=true"));
         // Transport pinned explicitly; WS is the default.
         assert!(argv.contains("model_providers.condense_cli.supports_websockets=true"));
+        assert!(argv.contains("model_providers.condense_cli.supports_standalone_web_search=true"));
         assert!(argv.contains("CONDENSE_HDR_X_CONDENSE_AUTH_TOKEN"));
         assert!(!argv.contains("secret-token"));
 

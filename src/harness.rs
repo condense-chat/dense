@@ -4,6 +4,7 @@
 //! tool declares — one for Claude/Codex, several for OpenCode. The
 //! `x-condense-*` headers ride here too; they're the same for every tool.
 
+pub mod chat_name;
 pub mod claude;
 pub mod codex;
 pub mod commands;
@@ -26,10 +27,11 @@ use crate::daemon::routed::{Guard, Pin};
 use crate::error::{Context, Error};
 use crate::{Result, hosts, info, selfupdate, tool, ui};
 
+pub use crate::api::session::TitleReader;
+
 pub const SESSION_ENV: &str = "CONDENSE_SESSION_ID";
 const BANNER_TIMEOUT: Duration = Duration::from_millis(1500);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(2);
-
 /// An agent CLI routed through condense. A tool declares which dialects it
 /// wires — one (Claude/Codex) or several (OpenCode) — and configures the child
 /// command from the resolved [`Target`]s.
@@ -39,6 +41,12 @@ pub trait Tool {
     fn apply(&self, cmd: &mut tokio::process::Command, targets: &[Target]);
 
     fn binary(&self) -> &str;
+
+    /// Reads the tool's current name for the chat its child `pid` runs, for
+    /// the session heartbeat's title. None: the tool has no chat names.
+    fn chat_name(&self, _cfg: &Config, _pid: u32) -> Option<TitleReader> {
+        None
+    }
 
     /// The dialects this tool speaks; `apply` gets one [`Target`] per entry.
     fn dialects(&self) -> &'static [Dialect];
@@ -137,8 +145,12 @@ pub async fn launch<T: Tool>(cfg: &Config, tool: T, args: &[String]) -> Result<(
 
     let repo = cfg!(feature = "session-repo");
     let (kind, pin) = (tool.kind(), Pin::of(args));
+    if kind == "codex" {
+        crate::codex_titles::follow(cfg, session.thread_titles());
+    }
     let span = |child| routed_span(cfg, kind, pin, child);
-    spawn_and_wait(&api, &session, repo, &bin, cmd, span).await
+    let title = |child: Option<u32>| child.and_then(|pid| tool.chat_name(cfg, pid));
+    spawn_and_wait(&api, &session, repo, &bin, cmd, span, title).await
 }
 
 /// Replace this process with `real` (Unix) or run it and exit with its status.
@@ -188,6 +200,9 @@ pub async fn launch_engine<T: Tool>(
     );
     let repo = cfg!(feature = "session-repo");
     let heartbeat = session.start_heartbeat(&api, repo);
+    if let Some(reader) = child.id().and_then(|pid| tool.chat_name(cfg, pid)) {
+        session.read_title_with(reader);
+    }
     let signals = forward_signals(stops, child.id());
     let status = child.wait().await;
     signals.abort();
@@ -257,6 +272,7 @@ async fn spawn_and_wait(
     bin: &Path,
     mut cmd: tokio::process::Command,
     span: impl FnOnce(Option<u32>) -> Option<Guard>,
+    title: impl FnOnce(Option<u32>) -> Option<TitleReader>,
 ) -> Result<()> {
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -267,6 +283,9 @@ async fn spawn_and_wait(
     let (status, routed) = match cmd.spawn() {
         Ok(mut child) => {
             let routed = span(child.id());
+            if let Some(reader) = title(child.id()) {
+                session.read_title_with(reader);
+            }
             (child.wait().await, routed)
         }
         Err(e) => (Err(e), None),

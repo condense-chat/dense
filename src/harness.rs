@@ -10,7 +10,7 @@ pub mod commands;
 pub mod kimchi;
 pub mod opencode;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use crate::api::dialect::Dialect;
 use crate::api::session::Session;
 use crate::config::Config;
 use crate::daemon::routed::{Guard, Pin};
+use crate::desktop::engine::{ARGS_ENV, ARGS_FLAG, ArgsSource};
 use crate::error::{Context, Error};
 use crate::{Result, hosts, info, selfupdate, tool, ui};
 
@@ -157,19 +158,26 @@ pub fn run_direct(real: &Path, args: &[OsString]) -> Result<()> {
 /// Run Desktop's real engine through condense. Unlike [`launch`] this never
 /// logs in or prints, and forwards stop signals, since Desktop owns the
 /// process and stdout carries its stream. Returns only if the spawn failed,
-/// so the caller can still run the engine directly.
+/// so the caller can still run the engine directly. `args` are Desktop's own,
+/// decoded from the env when `source` says it handed them over there.
 pub async fn launch_engine<T: Tool>(
     cfg: &Config,
     tool: T,
     creds: &Creds,
     bin: &Path,
     args: &[OsString],
+    source: ArgsSource,
 ) -> Result<()> {
     let api = Api::authed(cfg, creds)?;
     let session = Session::new();
     let mut cmd = routed_command(cfg, &tool, creds, &session, bin);
-    cmd.args(args)
-        .stdin(Stdio::inherit())
+    match source {
+        ArgsSource::Argv => {
+            cmd.args(args);
+        }
+        ArgsSource::Env => cmd = args_in_env(&cmd, args)?,
+    }
+    cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
 
@@ -197,6 +205,37 @@ pub async fn launch_engine<T: Tool>(
     }
     let _ = tokio::time::timeout(SESSION_END_TIMEOUT, session.end(&api)).await;
     std::process::exit(status.map(|s| exit_code(&s)).unwrap_or(1))
+}
+
+/// `cmd` handing its args over the way Desktop did: argv is the lone
+/// [`ARGS_FLAG`], and the args `apply` added lead Desktop's in [`ARGS_ENV`].
+///
+/// Copies only the program, env changes and cwd: anything else that
+/// `routed_command` or `Tool::apply` sets on `cmd` must be copied here too.
+fn args_in_env(
+    cmd: &tokio::process::Command,
+    args: &[OsString],
+) -> Result<tokio::process::Command> {
+    let cmd = cmd.as_std();
+    let list: Option<Vec<&str>> = cmd
+        .get_args()
+        .chain(args.iter().map(OsString::as_os_str))
+        .map(OsStr::to_str)
+        .collect();
+    let list = list.ok_or_else(|| Error::msg("an engine arg is not UTF-8"))?;
+    let mut out = std::process::Command::new(cmd.get_program());
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => out.env(key, value),
+            None => out.env_remove(key),
+        };
+    }
+    if let Some(dir) = cmd.get_current_dir() {
+        out.current_dir(dir);
+    }
+    out.env(ARGS_ENV, Value::from(list).to_string())
+        .arg(ARGS_FLAG);
+    Ok(out.into())
 }
 
 fn routed_command<T: Tool>(

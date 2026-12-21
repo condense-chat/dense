@@ -19,6 +19,10 @@ use crate::harness::{claude, run_direct};
 
 use super::{BIN, BUNDLE, REAL, REAL_BUNDLE, bundle};
 
+/// Desktop's `argsInEnvironment` handoff: argv is this flag alone and the
+/// engine's real args are a JSON list of strings in [`ARGS_ENV`].
+pub(crate) const ARGS_FLAG: &str = "--args-from-env";
+pub(crate) const ARGS_ENV: &str = "CLAUDE_CODE_ARGS_FROM_ENV";
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 /// Helper calls the VS Code extension makes (`ws(` and `subcommand:` in its
 /// extension.js), plus its `edit-*` settings editors; none reach the model api.
@@ -41,6 +45,23 @@ const OTHER_PROVIDERS: &[&str] = &[
 const PROBE_STAMP: &str = ".desktop-probe";
 const PROBE_TTL: Duration = Duration::from_secs(300);
 
+/// Where the routed engine gets its args from, as Desktop handed them over.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ArgsSource {
+    Argv,
+    /// [`ARGS_FLAG`] with the list in [`ARGS_ENV`].
+    Env,
+}
+
+/// What [`run`] makes of argv and the [`ARGS_ENV`] it was started with.
+#[derive(Debug, PartialEq, Eq)]
+enum Handoff {
+    Argv,
+    Env(Vec<String>),
+    /// Argv asks for the env list but it can't be read; why, for the log.
+    Unreadable(&'static str),
+}
+
 /// The real engine and its args, when this process is Desktop's `claude` or
 /// an editor's `claudeCode.claudeProcessWrapper` (`dense <engine> <args…>`).
 pub fn launch_target() -> Option<(PathBuf, Vec<OsString>)> {
@@ -56,14 +77,29 @@ pub fn launch_target() -> Option<(PathBuf, Vec<OsString>)> {
 }
 
 /// Never returns on success: both paths exit with the engine's status.
+/// Decisions read Desktop's args wherever they came in; a direct launch passes
+/// argv and env on exactly as received.
 pub async fn run(real: &Path, args: &[OsString]) -> Result<()> {
-    if runs_direct(args) {
+    let (source, wanted) = match handoff(args, std::env::var_os(ARGS_ENV)) {
+        Handoff::Argv => (ArgsSource::Argv, args.to_vec()),
+        Handoff::Env(list) => (
+            ArgsSource::Env,
+            list.into_iter().map(OsString::from).collect(),
+        ),
+        Handoff::Unreadable(why) => {
+            if let Ok(cfg) = Config::resolve(None, None) {
+                log(&cfg, &format!("direct launch: {ARGS_ENV} {why}"));
+            }
+            return run_direct(real, args);
+        }
+    };
+    if runs_direct(&wanted) {
         return run_direct(real, args);
     }
     let Ok(cfg) = Config::resolve(None, None) else {
         return run_direct(real, args);
     };
-    if let Err(why) = route(&cfg, real, args).await {
+    if let Err(why) = route(&cfg, real, &wanted, source).await {
         log(&cfg, &format!("direct launch: {why}"));
     }
     run_direct(real, args)
@@ -122,6 +158,28 @@ fn env_is_routable(get: impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
+/// Desktop 19.39161+ (rollout flag, engine >= 2.1.343) may start the engine
+/// as `claude --args-from-env` with the args JSON-encoded in the env. The
+/// engine reads the flag only in first place, so dense's own args go inside
+/// the list, never in argv.
+fn handoff(args: &[OsString], held: Option<OsString>) -> Handoff {
+    match args {
+        [only] if only == ARGS_FLAG => {}
+        [first, ..] if first == ARGS_FLAG => return Handoff::Unreadable("comes with more args"),
+        _ => return Handoff::Argv,
+    }
+    let Some(held) = held else {
+        return Handoff::Unreadable("is not set");
+    };
+    let Some(held) = held.to_str() else {
+        return Handoff::Unreadable("is not UTF-8");
+    };
+    match serde_json::from_str(held) {
+        Ok(list) => Handoff::Env(list),
+        Err(_) => Handoff::Unreadable("is not a JSON list of strings"),
+    }
+}
+
 /// No dense subcommand is an absolute path, so this can't shadow the CLI.
 fn is_wrapped_engine(path: &Path) -> bool {
     path.is_absolute() && path.file_name() == Some(OsStr::new(BIN)) && path.is_file()
@@ -168,7 +226,7 @@ async fn reachable(api_url: &str) -> bool {
 
 /// Runs the engine through condense, or says why it can't. Only ever returns
 /// an error: a routed engine's exit ends this process.
-async fn route(cfg: &Config, real: &Path, args: &[OsString]) -> Result<()> {
+async fn route(cfg: &Config, real: &Path, args: &[OsString], source: ArgsSource) -> Result<()> {
     if !env_is_routable(|key| std::env::var(key).ok()) {
         return Err(Error::msg("the env points at another provider"));
     }
@@ -185,7 +243,7 @@ async fn route(cfg: &Config, real: &Path, args: &[OsString]) -> Result<()> {
     if let Some(token) = creds.token.as_deref() {
         probe(cfg, token).await?;
     }
-    claude::run_engine(cfg, &creds, real, args).await
+    claude::run_engine(cfg, &creds, real, args, source).await
 }
 
 fn runs_direct(args: &[OsString]) -> bool {
@@ -261,6 +319,44 @@ mod tests {
             "--output-format".into(),
             "stream-json".into()
         ]));
+    }
+
+    #[test]
+    fn args_from_env_is_read_only_when_argv_is_the_flag_alone() {
+        let flag = || vec![OsString::from(ARGS_FLAG)];
+        let held = |json: &str| Some(OsString::from(json));
+        assert_eq!(
+            handoff(&flag(), held(r#"["-p","--verbose"]"#)),
+            Handoff::Env(vec!["-p".into(), "--verbose".into()])
+        );
+        assert_eq!(handoff(&flag(), held("[]")), Handoff::Env(vec![]));
+        assert_eq!(handoff(&[], held(r#"["-p"]"#)), Handoff::Argv);
+        assert_eq!(
+            handoff(&[ARGS_FLAG.into(), "-p".into()], held(r#"["-p"]"#)),
+            Handoff::Unreadable("comes with more args")
+        );
+        assert_eq!(
+            handoff(&["-p".into(), ARGS_FLAG.into()], held(r#"["-p"]"#)),
+            Handoff::Argv
+        );
+        assert_eq!(handoff(&["-p".into()], None), Handoff::Argv);
+    }
+
+    #[test]
+    fn unreadable_args_from_env_is_flagged_not_guessed() {
+        let flag = [OsString::from(ARGS_FLAG)];
+        let bad = |held: Option<OsString>| matches!(handoff(&flag, held), Handoff::Unreadable(_));
+        assert!(bad(None));
+        assert!(bad(Some("".into())));
+        assert!(bad(Some("nope".into())));
+        assert!(bad(Some(r#"{"a":1}"#.into())));
+        assert!(bad(Some(r#"["-p",1]"#.into())));
+        assert!(bad(Some(r#"["-p",null]"#.into())));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert!(bad(Some(OsString::from_vec(b"[\"\xff\"]".to_vec()))));
+        }
     }
 
     #[test]

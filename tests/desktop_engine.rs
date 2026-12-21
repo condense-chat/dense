@@ -30,6 +30,8 @@ const FAKE_ENGINE: &str = r#"#!/bin/sh
   printf 'kind=%s\n' "$(printf '%s' "$ANTHROPIC_CUSTOM_HEADERS" | grep -c x-condense-kind)"
   printf 'device=%s\n' "$(printf '%s' "$ANTHROPIC_CUSTOM_HEADERS" | grep -c x-condense-device-id)"
   printf 'session=%s\n' "$CONDENSE_SESSION_ID"
+  printf 'argc=%s\n' "$#"
+  printf 'from_env=%s\n' "${CLAUDE_CODE_ARGS_FROM_ENV-unset}"
   printf 'args=%s\n' "$*"
 } > "$ENGINE_REPORT"
 printf '{"stream":"only this"}\n'
@@ -316,7 +318,17 @@ impl Rig {
             .env_remove("XDG_DATA_HOME")
             .env_remove("CONDENSE_AUTH_REQUIRED")
             .env_remove("CONDENSE_URL")
+            .env_remove("CLAUDE_CODE_ARGS_FROM_ENV")
             .stdin(Stdio::null());
+        cmd
+    }
+
+    /// Desktop's `argsInEnvironment` launch: argv is the flag alone and the
+    /// args ride in the env as raw `json`.
+    fn command_from_env(&self, json: &str) -> Command {
+        let mut cmd = self.command();
+        cmd.arg("--args-from-env")
+            .env("CLAUDE_CODE_ARGS_FROM_ENV", json);
         cmd
     }
 
@@ -610,6 +622,156 @@ fn a_device_not_yet_managed_still_records_a_closed_span() {
     assert_eq!(spans.len(), 1);
     assert!(spans[0].contains("\"end_ms\":"), "{}", spans[0]);
     assert!(!spans[0].contains("\"end_ms\":null"), "{}", spans[0]);
+}
+
+/// The plugin dir dense stages for `/dense`, as the engine sees it.
+fn plugin_dir(rig: &Rig) -> String {
+    rig.data_dir()
+        .join("harness/claude")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn line<'a>(report: &'a str, key: &str) -> &'a str {
+    report
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .unwrap_or_else(|| panic!("no {key} in {report}"))
+}
+
+#[test]
+fn args_from_env_routes_with_the_plugin_dir_inside_the_list() {
+    let rig = Rig::new();
+    rig.log_in();
+    let out = run(&mut rig.command_from_env(r#"["--output-format","stream-json","--verbose"]"#));
+
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert_eq!(stream(&out), "{\"stream\":\"only this\"}\n");
+    let report = rig.reported();
+    assert!(report.contains(&rig.routed_base()), "{report}");
+    assert!(report.contains("kind=1"), "{report}");
+    assert_eq!(line(&report, "argc"), "1", "{report}");
+    assert_eq!(line(&report, "args"), "--args-from-env", "{report}");
+    let list: Vec<String> = serde_json::from_str(line(&report, "from_env")).expect("json list");
+    assert_eq!(
+        list,
+        [
+            "--plugin-dir",
+            &plugin_dir(&rig),
+            "--output-format",
+            "stream-json",
+            "--verbose"
+        ],
+        "{report}"
+    );
+}
+
+#[cfg(feature = "offline-usage")]
+#[test]
+fn args_from_env_pins_the_session_from_the_list() {
+    let rig = Rig::new();
+    rig.log_in();
+    let id = "0b9d5c8e-6f0a-4c3e-9a51-2f4d7e6c1a10";
+    run(&mut rig.command_from_env(&format!(r#"["--session-id","{id}","-p"]"#)));
+
+    let spans: Vec<String> = fs::read_dir(rig.data().join("routed"))
+        .expect("routed dir")
+        .flatten()
+        .map(|e| fs::read_to_string(e.path()).expect("span"))
+        .collect();
+    assert_eq!(spans.len(), 1);
+    assert!(
+        spans[0].contains(&format!("\"session_id\":\"{id}\"")),
+        "{}",
+        spans[0]
+    );
+}
+
+#[test]
+fn args_from_env_helper_commands_run_direct_with_env_untouched() {
+    let rig = Rig::new();
+    rig.log_in();
+    for json in [r#"["--version"]"#, r#"["auth","status","--json"]"#] {
+        run(&mut rig.command_from_env(json));
+        let report = rig.reported();
+        assert!(
+            report.contains("base=https://api.anthropic.com"),
+            "{report}"
+        );
+        assert_eq!(line(&report, "args"), "--args-from-env", "{report}");
+        assert_eq!(line(&report, "from_env"), json, "{report}");
+    }
+    assert!(!rig.engine_log().contains("routed launch"));
+}
+
+#[test]
+fn unreadable_args_from_env_passes_through_untouched() {
+    let rig = Rig::new();
+    rig.log_in();
+    let cases: [(&[&str], _); 6] = [
+        (&[], Some("")),
+        (&[], Some("not json")),
+        (&[], Some(r#"{"a":1}"#)),
+        (&[], Some(r#"["-p",1]"#)),
+        (&[], None),
+        (&["--verbose"], Some(r#"["-p"]"#)),
+    ];
+    for (more, json) in cases {
+        let mut cmd = rig.command();
+        cmd.arg("--args-from-env").args(more);
+        if let Some(json) = json {
+            cmd.env("CLAUDE_CODE_ARGS_FROM_ENV", json);
+        }
+        let out = run(&mut cmd);
+
+        assert_eq!(out.status.code(), Some(3), "{json:?}: {}", stderr(&out));
+        let report = rig.reported();
+        assert!(
+            report.contains("base=https://api.anthropic.com"),
+            "{report}"
+        );
+        let argv = [&["--args-from-env"][..], more].concat();
+        assert_eq!(line(&report, "argc"), argv.len().to_string(), "{report}");
+        assert_eq!(line(&report, "args"), argv.join(" "), "{report}");
+        assert_eq!(
+            line(&report, "from_env"),
+            json.unwrap_or("unset"),
+            "{report}"
+        );
+    }
+    let log = rig.engine_log();
+    assert_eq!(log.lines().count(), 6, "{log}");
+    assert!(
+        log.lines()
+            .all(|l| l.contains("direct launch: CLAUDE_CODE_ARGS_FROM_ENV ")),
+        "{log}"
+    );
+    assert!(!log.contains("routed launch"), "{log}");
+}
+
+#[test]
+fn normal_args_are_routed_exactly_as_before() {
+    let rig = Rig::new();
+    rig.log_in();
+    // Desktop's env list is ignored unless argv is the flag alone.
+    let out = run(rig
+        .command()
+        .env("CLAUDE_CODE_ARGS_FROM_ENV", r#"["--version"]"#)
+        .args(["--output-format", "stream-json", "--args-from-env"]));
+
+    assert_eq!(out.status.code(), Some(3));
+    let report = rig.reported();
+    assert!(report.contains(&rig.routed_base()), "{report}");
+    assert_eq!(
+        line(&report, "args"),
+        format!(
+            "--plugin-dir {} --output-format stream-json --args-from-env",
+            plugin_dir(&rig)
+        ),
+        "{report}"
+    );
+    assert_eq!(line(&report, "argc"), "5", "{report}");
+    assert_eq!(line(&report, "from_env"), r#"["--version"]"#, "{report}");
 }
 
 #[test]

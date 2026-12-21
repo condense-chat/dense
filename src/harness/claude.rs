@@ -11,6 +11,7 @@ use crate::Result;
 use crate::api::auth::Creds;
 use crate::api::dialect::Dialect;
 use crate::config::Config;
+use crate::desktop::engine::ArgsSource;
 use crate::harness::commands;
 use crate::harness::{self, Target, Tool};
 
@@ -118,7 +119,13 @@ pub async fn run(cfg: &Config, args: &[String]) -> Result<()> {
 }
 
 /// Desktop's engine through the Anthropic proxy; see [`harness::launch_engine`].
-pub async fn run_engine(cfg: &Config, creds: &Creds, real: &Path, args: &[OsString]) -> Result<()> {
+pub async fn run_engine(
+    cfg: &Config,
+    creds: &Creds,
+    real: &Path,
+    args: &[OsString],
+    source: ArgsSource,
+) -> Result<()> {
     let plugin_dir = commands::claude_plugin_dir(cfg)
         .map_err(|e| crate::desktop::engine::log(cfg, &format!("plugin not staged: {e}")))
         .ok();
@@ -126,7 +133,7 @@ pub async fn run_engine(cfg: &Config, creds: &Creds, real: &Path, args: &[OsStri
         plugin_dir,
         pin_compact_window: !compact_window_configured(cfg.home()),
     };
-    harness::launch_engine(cfg, claude, creds, real, args).await
+    harness::launch_engine(cfg, claude, creds, real, args, source).await
 }
 
 /// `dense statusline`: prints the launch footer until the session's first API

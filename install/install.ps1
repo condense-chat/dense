@@ -29,8 +29,11 @@ New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
 # Version we'd install (from the manifest), and what's already installed.
 $targetVersion = ""
+$targetSha = ""
 try {
-    $targetVersion = (Invoke-RestMethod -Uri "$ReleaseUrl/releases/latest/download/manifest-windows-x86_64.json").version
+    $manifest = Invoke-RestMethod -Uri "$ReleaseUrl/releases/latest/download/manifest-windows-x86_64.json"
+    $targetVersion = $manifest.version
+    $targetSha = $manifest.sha256
 } catch {}
 
 $updating = $false
@@ -60,9 +63,15 @@ if ($existing) {
 $dest = if ($existing) { $existing } else { Join-Path $binDir "dense.exe" }
 $url = "$ReleaseUrl/releases/latest/download/dense-windows-x86_64.exe"
 $tmp = "$dest.download"
+if (-not $targetSha) {
+    throw "could not get the checksum for dense; nothing was installed. Try again in a moment."
+}
 Write-Arrow "downloading dense from $url"
 try {
     Invoke-WebRequest -Uri $url -OutFile $tmp
+    if ((Get-FileHash $tmp -Algorithm SHA256).Hash -ne $targetSha) {
+        throw "the download does not match its published checksum; nothing was installed. Try again in a moment."
+    }
     if (Test-Path $dest) {
         # A running dense.exe can't be overwritten, but it can be renamed.
         $old = "$dest.old"

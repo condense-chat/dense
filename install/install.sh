@@ -82,8 +82,22 @@ fi
 url="${RELEASE_URL}/releases/latest/download/dense-${platform}"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
+want_sha="$(printf '%s' "${manifest:-}" | sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p')"
+if [ -z "$want_sha" ]; then
+  echo "could not get the checksum for dense-${platform}; nothing was installed. Try again in a moment." >&2
+  exit 1
+fi
 printf '%s %s\n' "$arrow" "downloading dense from ${DIM}${url}${R}" >&2
 curl -fsSL "$url" -o "$tmp"
+if command -v sha256sum >/dev/null 2>&1; then
+  got_sha="$(sha256sum < "$tmp")"
+else
+  got_sha="$(shasum -a 256 < "$tmp")"
+fi
+if [ "${got_sha%% *}" != "$want_sha" ]; then
+  echo "the download does not match its published checksum; nothing was installed. Try again in a moment." >&2
+  exit 1
+fi
 chmod +x "$tmp"
 dest="${existing:-${bindir}/dense}"
 mv "$tmp" "$dest"

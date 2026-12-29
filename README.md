@@ -58,6 +58,22 @@ dense persist claude     # route future claude sessions through Condense
 dense unpersist claude   # return to launching with dense claude on demand
 ```
 
+## If Condense is unavailable
+
+In a terminal, dense does not switch to your provider by itself: requests fail until Condense is back. To keep working, turn dense off and run your agent directly. These commands work even when Condense can't be reached.
+
+| Where you work | Turn dense off | Then |
+| --- | --- | --- |
+| Terminal, VS Code and similar editors | `dense unpersist` | Run `claude`, `codex`, `opencode` or `kimchi` without `dense` in front. In an editor, reload the window. |
+| Codex app and its editor extension | `dense codex-desktop uninstall` | Restart the app. |
+| Claude Desktop | `dense claude-desktop uninstall` | Quit the app before you run the command, then reopen it. |
+
+In Claude Desktop and VS Code, new Claude sessions start directly on their own when dense can't connect to Condense. A session that is already open does not switch.
+
+You need your own login or API key with the provider. Your conversation then goes straight to the provider under that account, without Condense's compression, usage tracking or budgets.
+
+When Condense is back, turn on the tools you use again, for example `dense persist claude codex`, and start a new session. For the apps, run `dense codex-desktop install` or `dense claude-desktop install`. If your organization manages dense on your device, these commands are turned off: ask your admin.
+
 ## Reproduce the benchmark
 
 This accelerated [benchmark replay](https://github.com/condense-chat/minmax-bench/tree/main/runs/run-5c61ab52-8eea-4fee-97a4-5c64ee5344af) compares the same coding sessions with and without condense. It runs offline, simulates prompt-cache reads and writes, and prices the resulting token counts at Claude Opus 4.8 rates. The right side shows cumulative estimated cost and tokens.
